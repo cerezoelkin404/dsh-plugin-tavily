@@ -50,9 +50,9 @@ export interface TavilySearchRequest {
   /** Include the favicon URL for each result. */
   include_favicon?: boolean
   /** Only include these domains (max 300). */
-  include_domains?: string[]
+  include_domains?: readonly string[]
   /** Exclude these domains (max 150). */
-  exclude_domains?: string[]
+  exclude_domains?: readonly string[]
   /** Boost results from one country (general topic only). */
   country?: string
 }

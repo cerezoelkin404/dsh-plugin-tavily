@@ -1,15 +1,18 @@
-# dsh-plugin-tavily bundle: register the Tavily search provider into the ctx.web seam
-# AND elect Tavily as the active web_search provider.
+# dsh-plugin-tavily bundle: register the Tavily search/extract providers into the
+# ctx.web seam AND elect them as the active web_search / web_fetch backends.
 #
-# The `web` row below is what makes web_search actually answer through Tavily. Without
-# it, web_search keeps using the built-in DeepSeek provider (the source of confusing
-# "no DeepSeek API key" errors). Installing this plugin now selects Tavily for you, so
-# no manual yaml / DSH_WEB_SEARCH_PROVIDER edit is required — fill a key in the card
-# and search. The card's Tavily/DeepSeek switch then picks which engine answers
-# underneath (Tavily by default; official DeepSeek when switched off).
+# The `web` row below is what makes web_search answer through Tavily and web_fetch
+# through Tavily Extract. Without searchProvider, web_search keeps using the built-in
+# DeepSeek provider (the source of confusing "no DeepSeek API key" errors). Without
+# fetchProvider, three fetch providers (http, tavily-extract, firecrawl) all look
+# usable and web_fetch throws WEB_PROVIDER_AMBIGUOUS. Installing this plugin now
+# selects both for you — fill a key in the card and search/fetch. The card's
+# Tavily/DeepSeek switch then picks which engine answers web_search (Tavily by
+# default; official DeepSeek when switched off). Firecrawl stays opt-in.
 - id: web
   config:
     searchProvider: tavily
+    fetchProvider: tavily-extract
 
 - insert:
     - id: web-search-tavily

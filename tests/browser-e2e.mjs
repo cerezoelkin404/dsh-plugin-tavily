@@ -3,7 +3,7 @@
  * of issue #1 in a REAL browser against the REAL runtime.
  *
  * The reported crash (`Failed to load plugins … list slot
- * "settings.plugin.item" requires options.id`) happens in the BROWSER when the
+ * "plugins.item" requires options.id`) happens in the BROWSER when the
  * client module loader applies the plugin against the runtime's slot
  * declaration; neither server boots nor served-bundle checks can see it. This
  * test boots `dsh web`, drives the first-run onboarding (继续 → 稍后配置),
@@ -13,10 +13,10 @@
  *      the exact markers the reporter pasted;
  *   2. the Tavily card is rendered in the plugins configuration list.
  *
- * The genuine rc.6 leg requires the slot-declaring packages pinned to
- * 0.1.0-rc.6 (the published `@deepseek-ai/dsh@0.1.0-rc.6` resolves rc.8
- * settings-plugins which already declare the slot keyed — see ci.yml where
- * the scratch CLI prefix gets a pnpm-workspace.yaml override).
+ * dsh 0.2.0-rc.2 gates the web app behind the launch token `dsh web` prints:
+ * the browser is sent to that exact URL, exchanges the token for a session
+ * cookie (303), and only then renders the shell — a bare origin would show the
+ * "authentication required" text page, which is itself a failure marker here.
  *
  * Env:
  *   PLUGIN_TGZ     path to the packed plugin tarball (required)
@@ -52,7 +52,6 @@ const DSH_HOME = explicitHome ?? mkdtempSync(join(tmpdir(), 'dsh-browser-e2e-'))
 const HOME_CREATED = !explicitHome
 const PORT = Number(process.env.PORT ?? 0)
 let effectivePort = 0
-const pageUrl = () => `http://127.0.0.1:${effectivePort}/`
 const CHROME_PATH =
   process.env.CHROME_PATH ??
   (process.platform === 'darwin'
@@ -63,25 +62,21 @@ const FAILURE_MARKERS = [
   /Failed to load plugins/i,
   /failed to apply loader entry/i,
   /requires options\.(id|key)/,
-  /list slot .*settings\.plugin\.item/,
-  /keyed slot .*settings\.plugin\.item/,
+  /list slot .*plugins\.item/,
+  /keyed slot .*plugins\.item/,
+  /does not provide an export named/,
+  /missed the module table/,
+  // A token exchange that never landed leaves the shell on its text page; the
+  // wizard never renders, so this must fail the run rather than pass an empty
+  // body through the marker gate.
+  /authentication required/i,
 ]
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const pageText = (p) => p.evaluate(() => document.body?.innerText ?? '')
 
-/** Kill a process group (spawned with detached:true); reaps the whole dsh web
- *  tree, not just the leader — prevents orphan accumulation. */
-function killGroup(child) {
-  try {
-    process.kill(-child.pid, 'SIGKILL')
-  } catch {
-    /* already gone */
-  }
-}
-
 /** Reap anything still listening on the server port after teardown. dsh web's
- *  app process can detach into its own group, so the group-kill can miss it;
+ *  app process can detach into its own group, so a plain `kill` can miss it;
  *  killing by the exact listen port is precise and can never touch other
  *  profiles (including the developer's own running harness). */
 function reapPort(port) {
@@ -201,23 +196,29 @@ try {
     `dsh plugin add failed (status=${add.status}):\n${add.stdout}\n${add.stderr}`,
   )
 
-  // detached:true puts the whole dsh web tree in its own process group so
-  // teardown can reap descendants (orphaned servers from tool-killed runs were
-  // polluting later runs). --port 0 lets the OS pick a free port; the real port
-  // is read back from the boot log, so stale orphans can never collide.
+  // --port 0 lets the OS pick a free port; the real port is read back from the
+  // boot log, so stale orphans can never collide. `shell: true` (required
+  // because DSH_CMD may be a compound command) and `detached: true` must NOT be
+  // combined: on Windows a detached shell child never forwards its
+  // grandchild's stdio, so the launch URL would never arrive. Orphans are reaped
+  // by the exact listen port at teardown instead of by process group.
   const server = spawn([DSH_CMD, 'web', '--no-open', '--port', '0'].join(' '), {
     env: { ...process.env, DSH_HOME },
     shell: true,
-    detached: true,
   })
   let bootLog = ''
   server.stdout.on('data', (d) => { bootLog += d })
   server.stderr.on('data', (d) => { bootLog += d })
-  const portMatch = await withTimeout(
+  // dsh 0.2.0-rc.2 gates the whole web app behind a launch token: the printed
+  // URL carries it, `GET /?token=…` answers 303 with a session cookie, and only
+  // then does the shell document render. Navigate to the PRINTED URL so the
+  // browser performs that exchange itself; a bare origin would land on the
+  // "authentication required" text page and the wizard would never appear.
+  const launchMatch = await withTimeout(
     new Promise((resolve) => {
       const poll = () => {
-        const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(bootLog)
-        if (m) return resolve(Number(m[1]))
+        const m = /(http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]+)/.exec(bootLog)
+        if (m) return resolve(m[1])
         setTimeout(poll, 250)
       }
       poll()
@@ -225,11 +226,13 @@ try {
     60_000,
     null,
   )
-  if (portMatch == null) {
+  if (launchMatch == null) {
     server.kill('SIGKILL')
     if (server.exitCode !== null) throw new Error(`dsh web exited before listening (code=${server.exitCode}):\n${bootLog}`)
-    throw new Error(`dsh web never reported a listen port:\n${bootLog}`)
+    throw new Error(`dsh web never reported a listen URL with its launch token:\n${bootLog}`)
   }
+  const launchUrl = launchMatch
+  const portMatch = Number(/127\.0\.0\.1:(\d+)/.exec(launchUrl)[1])
   effectivePort = portMatch
   await waitForPort(effectivePort)
 
@@ -245,7 +248,7 @@ try {
   page.on('console', (msg) => consoleLines.push(`[${msg.type()}] ${msg.text()}`))
   page.on('pageerror', (err) => pageErrors.push(String(err)))
   CURRENT_PHASE = 'goto'
-  await page.goto(pageUrl(), { waitUntil: 'domcontentloaded', timeout: 60_000 }); CURRENT_PHASE = 'goto-done'
+  await page.goto(launchUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 }); CURRENT_PHASE = 'goto-done'
   await sleep(9000)
 
   // 1. First-run onboarding, then read the LOAD OUTCOME. The issue's symptom —
@@ -294,7 +297,7 @@ try {
   // otherwise hold the job until its timeout (observed). Everything is capped,
   // with SIGKILL as the final reaper.
   await withTimeout(browser.close(), 15000, null)
-  killGroup(server)
+  server.kill('SIGTERM')
   await withTimeout(new Promise((resolve) => server.once('exit', resolve)), 10000, null)
   server.kill('SIGKILL')
   reapPort(effectivePort)

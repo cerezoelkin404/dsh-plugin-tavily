@@ -17,6 +17,7 @@ export type TavilyCardLocaleKey =
   | 'tavilyTimeout' | 'tavilyTimeoutHint'
   | 'tavilyDays' | 'tavilyDaysHint'
   | 'tavilyEngine' | 'tavilyEngineHint' | 'engineTavily' | 'engineDeepseek'
+  | 'tavilyFetchEngine' | 'tavilyFetchEngineHint' | 'fetchEngineTavily' | 'fetchEngineHttp' | 'fetchEngineFirecrawl'
   | 'tavilyCiteFormat' | 'tavilyCiteFormatHint' | 'citeFormatPlain' | 'citeFormatFootnote'
   | 'tavilyFallbackEngine' | 'tavilyFallbackEngineHint' | 'fallbackNone' | 'fallbackDeepseek'
   | 'wiringTitle' | 'wiringHint'
@@ -88,6 +89,11 @@ export const en: Record<TavilyCardLocaleKey, string> = {
   tavilyEngineHint: 'Which provider answers web_search. Tavily (default): this plugin, keyless if no key. DeepSeek: the official DeepSeek search — switch back without uninstalling. This plugin is already elected as the web_search provider, so this toggle actually changes the engine (no manual yaml needed).',
   engineTavily: 'Tavily (default)',
   engineDeepseek: 'Official DeepSeek',
+  tavilyFetchEngine: 'Page fetch engine',
+  tavilyFetchEngineHint: 'Which provider answers web_fetch. Tavily Extract (default): this plugin. Official HTTP: the built-in retriever. Firecrawl: needs its own key (FIRECRAWL_API_KEY). This plugin is already elected as the web_fetch provider, so this toggle actually changes the engine (no manual yaml needed).',
+  fetchEngineTavily: 'Tavily Extract (default)',
+  fetchEngineHttp: 'Official HTTP',
+  fetchEngineFirecrawl: 'Firecrawl',
   tavilyCiteFormat: 'Citation format',
   tavilyCiteFormatHint: 'plain: Tavily’s generated answer alone. footnote: appends a numbered source block ([1] title — url…) so the model can cite by number.',
   citeFormatPlain: 'plain (answer only)',
@@ -97,7 +103,7 @@ export const en: Record<TavilyCardLocaleKey, string> = {
   fallbackNone: 'none (default)',
   fallbackDeepseek: 'DeepSeek (automatic)',
   wiringTitle: 'Tavily is already selected as the web_search provider',
-  wiringHint: 'Installing this plugin elects Tavily automatically (web.searchProvider: tavily), so web_search answers through Tavily out of the box. The “Web search engine” switch above then picks Tavily or the official DeepSeek provider. The snippet below is optional — only needed if you later override the provider in yaml by hand.',
+  wiringHint: 'Installing this plugin elects Tavily search (web.searchProvider: tavily) and Tavily Extract fetch (web.fetchProvider: tavily-extract). The “Web search engine” and “Page fetch engine” switches above then pick the backend for web_search / web_fetch. The snippet below is optional — only needed if you later override the providers in yaml by hand.',
   tavilyRetryMaxAttempts: 'Rate-limit retries',
   tavilyRetryMaxAttemptsHint: 'Extra attempts after a 429 response (0–5); waits honor retry-after with a bounded backoff.',
   tavilyCacheTtl: 'Cache TTL (seconds)',
@@ -229,6 +235,11 @@ export const zh: Record<TavilyCardLocaleKey, string> = {
   tavilyEngineHint: '决定 web_search 由谁应答。Tavily（默认）：本插件，无 Key 走 keyless；DeepSeek：官方 DeepSeek——无需卸载即可切回。本插件已被自动选为 web_search 提供方，因此该开关真正切换引擎（不需要手动改 yaml）。',
   engineTavily: 'Tavily（默认）',
   engineDeepseek: '官方 DeepSeek',
+  tavilyFetchEngine: '网页抓取引擎',
+  tavilyFetchEngineHint: '决定 web_fetch 由谁应答。Tavily Extract（默认）：本插件；官方 HTTP：dsh 内置抓取；Firecrawl：需要独立 Key（FIRECRAWL_API_KEY）。本插件已被自动选为 web_fetch 提供方，因此该开关真正切换引擎（不需要手动改 yaml）。',
+  fetchEngineTavily: 'Tavily Extract（默认）',
+  fetchEngineHttp: '官方 HTTP',
+  fetchEngineFirecrawl: 'Firecrawl',
   tavilyCiteFormat: '引用格式',
   tavilyCiteFormatHint: 'plain：仅返回 Tavily 生成摘要。footnote：追加编号来源块（[1] 标题 — url…），方便模型按编号引用。',
   citeFormatPlain: 'plain（仅摘要）',
@@ -238,7 +249,7 @@ export const zh: Record<TavilyCardLocaleKey, string> = {
   fallbackNone: 'none（默认）',
   fallbackDeepseek: 'DeepSeek（自动兜底）',
   wiringTitle: 'Tavily 已被自动选为 web_search 提供方',
-  wiringHint: '安装本插件会自动选举 Tavily（web.searchProvider: tavily），因此 web_search 开箱即用 Tavily。上方「网页搜索引擎」开关可切换 Tavily 或官方 DeepSeek。下方片段为可选——仅在日后想手动在 yaml 覆盖提供方时使用。',
+  wiringHint: '安装本插件会自动选举 Tavily 搜索（web.searchProvider: tavily）和 Tavily Extract 抓取（web.fetchProvider: tavily-extract）。上方「网页搜索引擎」和「网页抓取引擎」开关可切换 web_search / web_fetch 的后端。下方片段为可选——仅在日后想手动在 yaml 覆盖提供方时使用。',
   tavilyRetryMaxAttempts: '限流重试次数',
   tavilyRetryMaxAttemptsHint: '收到 429 后的额外重试次数（0–5）；等待会遵循 retry-after 并做有界退避。',
   tavilyCacheTtl: '缓存时长（秒）',

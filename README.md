@@ -4,28 +4,29 @@ English | [中文](README.zh.md)
 
 A [Tavily](https://tavily.com)-backed **web search provider plugin** for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness). It is the **professional/pro-user edition**: it exposes the full Tavily request parameter set through the web GUI, while still letting developers pin values from the profile configuration file.
 
-It registers a `tavily` search provider into the harness's `ctx.web` seam, so the built-in `web_search` tool searches the web through Tavily — and ships a **settings card** in the web GUI (`设置 → 插件 → 网页搜索`) where you paste your API key, tune advanced parameters, and test connectivity. One install, both halves.
+It registers a `tavily` search provider into the harness's `ctx.web` seam, so the built-in `web_search` tool searches the web through Tavily — and ships a **settings card** in the web GUI (`设置 → 插件`, the **Web search (Tavily)** entry) where you paste your API key, tune advanced parameters, and test connectivity. One install, both halves.
 
 ## Features
 
-- **Install-and-use (no manual config)**: installing this plugin **auto-selects Tavily as the `web_search` provider** via its `cordis.patch.yml`. Paste a key in the card and search — no yaml or `DSH_WEB_SEARCH_PROVIDER` edits required.
+- **Install-and-use (no manual config)**: installing this plugin **auto-selects Tavily as the `web_search` provider and Tavily Extract as the `web_fetch` provider** via its `cordis.patch.yml`. Paste a key in the card and search — no yaml or `DSH_WEB_SEARCH_PROVIDER` / `DSH_WEB_FETCH_PROVIDER` edits required.
 - **Tavily/DeepSeek engine switch**: a GUI switch answers `web_search` with Tavily (default; keyless if no key) or falls back to the **official DeepSeek** provider — no uninstall needed. This is a real provider-switch UI, not a config file edit.
+- **Tavily/HTTP/Firecrawl fetch switch**: a GUI switch answers `web_fetch` with **Tavily Extract** (default), the **official HTTP** retriever, or **Firecrawl** (own key, default ref `FIRECRAWL_API_KEY`) — no yaml edit needed. The plugin stays elected as `web.fetchProvider: tavily-extract` so the seam is never ambiguous.
 - **Server-side connectivity probe**: `POST /api/tavily-probe` lets the card test a **stored** key (browsers cannot read stored secrets), using keyless mode when none is set.
 - **Status indicator**: a `GET /api/tavily-status` route reads the stored key and Tavily `GET /usage` (no search credits) and the card shows a live ✅/⚠️/❌ badge (normal / credits low / API error, or "no key"), refreshed by the host without re-entering the key.
 - **Full professional parameter set in the GUI**: API key, API Base URL, `maxResults`, `searchDepth` (basic/advanced/fast/ultra-fast), `topic`, `includeAnswer`, `includeRawContent`, `timeout`, `days`, `chunksPerSource`, `timeRange`, `startDate`/`endDate`, `includeImages`, `includeDomains`/`excludeDomains`, and `country` are editable from the card; advanced fields are tucked into a collapsed `<details>` block so ordinary users are not overwhelmed.
-- **Parameter presets**: one click stages a bundle of advanced values — **Deep research** (advanced depth, more results, raw content), **Quick summary** (basic depth, few results, detailed answer), **Live news** (news topic, day window) — then press Save; yaml-pinned fields are left alone.
-- **Configuration-first priority**: `cordis.patch.yml` > WebUI > code defaults. Any field explicitly set in the yaml is shown disabled on the card with a "covered by config file" badge, so a stale UI value can never shadow a developer's pinned config.
+- **Parameter presets**: one click stages a bundle of advanced values — **Deep research** (advanced depth, more results, raw content), **Quick summary** (basic depth, few results, detailed answer), **Live news** (news topic, day window) — then press Save.
+- **Layered configuration**: the settings document (WebUI) over the profile's `cordis.patch.yml` composition entry over the schema defaults. The card always shows the *effective* value and badges the fields your own save overrides; clearing a field reverts it to the composition value or the default, so a developer's pinned entry is the fallback rather than a lock.
 - **API connectivity test**: a lightweight `Test API connection` button checks the currently entered key/base URL directly from the browser and reports success or the API error, now **classified** (invalid key / insufficient credits / rate limited / service down / timeout / network) with a targeted explanation per case. Stored keys cannot be read back by the browser by design, so testing an already-configured key requires re-entering it once (it is not saved again).
 - **Usage & cost panel**: the card shows a live per-search credit/token estimate for the current settings, plus a `Check usage` button that reads Tavily `GET /usage` (remaining credits, search usage, plan) with the currently entered key. A host-side `usage()` method on the provider exposes the same data where the stored key is available.
-- **Page extraction**: a Tavily Extract-backed fetch provider (`tavily-extract`) reads a full page from a URL and returns it as clean text/html — select it once and URL retrieval is answered by Tavily.
-- **Optional Firecrawl extraction**: an alternative fetch provider (`firecrawl`) scrapes a page via Firecrawl `POST /scrape` (markdown, main content) — selectable when Tavily extracts a page poorly. It registers under its own id and credential (default ref `FIRECRAWL_API_KEY`); search always stays on Tavily. Inert until selected.
+- **Page extraction**: a Tavily Extract-backed fetch provider (`tavily-extract`) reads a full page from a URL and returns it as clean text/html. The plugin elects it as `web.fetchProvider` on install, so `web_fetch` is answered by Tavily without a second yaml edit.
+- **Optional Firecrawl extraction**: an alternative fetch provider (`firecrawl`) scrapes a page via Firecrawl `POST /scrape` (markdown, main content) — pick it on the card's fetch-engine switch, or via yaml. It registers under its own id and credential (default ref `FIRECRAWL_API_KEY`); search always stays on Tavily.
 - **Persistent result cache**: `cacheFile` persists the TTL/LRU search cache to a JSON file (survives restarts; `~/` expands, relative paths resolve against the working directory). Best-effort and debounced — a failing disk never breaks a search. Off by default.
 - **Rate-limit retry & cache**: extra attempts after a 429 response honor Tavily's `retry-after` with a bounded backoff, and an optional TTL cache serves identical searches to save credits — LRU-capped (default 200 entries) and, by default, skipped entirely for recency-sensitive searches (news/finance topics or any time window) so a "right now" question never gets a stale snapshot.
 - **Concise debug logging**: an opt-in `debug` switch logs one readable line per search/extract (query excerpt, depth, credits, cache state, duration, classified error) — never the API key or raw response bodies.
 - **Multi-key rotation & failover**: `apiKeyRefs` lists extra credential references (refs only — keys stay in the credentials store/environment) forming a rotation ring with the literal key and `apiKeyEnv`. A search rotates through the ring on key-level failures (429 / invalid key / insufficient credits); a key that fails 3 times in a row enters a 60s cooldown so the healthy keys take over.
 - **Footnote citations**: `citeFormat: footnote` appends a numbered source block to the generated answer (`Sources:\n[1] title — url…`), so the model can cite sources by number; `plain` (default) keeps the answer alone.
 - **Automatic fallback engine**: `fallbackEngine: deepseek` answers a search through the official DeepSeek provider when Tavily fails with a service-side problem (timeout / network / 5xx). Key-level faults (429/401) never trigger the fallback — they are credential problems, not outages.
-- **Credential-first key handling**: per-search resolution order is literal `apiKey` → credentials service (`apiKeyEnv`) → `process.env[apiKeyEnv]`.
+- **Credential-first key handling**: per-search resolution order is literal `apiKey` → credentials service (`apiKeyEnv`) → the launching environment (`launchEnvironmentOf(ctx)`, which covers the process environment and the project/user `.env` layers).
 
 ## Install
 
@@ -39,13 +40,13 @@ During development, install from a local path instead:
 dsh plugin --profile web add "file:/absolute/path/to/dsh-plugin-tavily"
 ```
 
-The plugin registers the provider and its card only — it does **not** override your profile's chosen search provider.
+The plugin registers the providers and their card, and elects Tavily search + Extract fetch via its `cordis.patch.yml`. A later profile-level patch can still override those ids.
 
 ## Enable
 
-1. **Install & restart dsh.** The plugin's `cordis.patch.yml` already sets `web.config.searchProvider: tavily`, so Tavily is elected automatically — **no manual provider selection needed**.
+1. **Install & restart dsh.** The plugin's `cordis.patch.yml` already sets `web.config.searchProvider: tavily` and `web.config.fetchProvider: tavily-extract`, so Tavily search and Extract fetch are elected automatically — **no manual provider selection needed**.
 
-2. **Set the Tavily API key** (optional). Open `设置 → 插件 → 网页搜索`, expand the **Web search (Tavily)** card, and paste the key into the **API key** field. Without a key Tavily runs **keyless** (free, rate-limited); with a key it uses your account tier. Choose the **Web search engine** switch: `tavily` (default) or `official DeepSeek`.
+2. **Set the Tavily API key** (optional). Open `设置 → 插件`, find the **Web search (Tavily)** card in the official plugins list, expand it, and paste the key into the **API key** field. Without a key Tavily runs **keyless** (free, rate-limited); with a key it uses your account tier. Choose the **Web search engine** switch: `tavily` (default) or `official DeepSeek`. Choose the **Page fetch engine** switch: `Tavily Extract` (default), `official HTTP`, or `Firecrawl`.
 
 3. Use `web_search` as usual. The model-facing tool is unchanged; only the backend answering it is now Tavily (or DeepSeek, if you switched).
 
@@ -56,23 +57,15 @@ The plugin registers the provider and its card only — it does **not** override
 - id: web
   config:
     searchProvider: tavily
+    fetchProvider: tavily-extract
 ```
 
-### Enable the fetch (Extract) provider (optional)
+### Fetch (Extract) provider
 
-The plugin also registers a Tavily Extract-backed **fetch** provider (`tavily-extract`) for reading a full page's content from a URL. It is inert until selected — set the fetch provider the same way as the search provider:
+The plugin also registers a Tavily Extract-backed **fetch** provider (`tavily-extract`) for reading a full page's content from a URL, and elects it on install (`fetchProvider: tavily-extract`). Without that election, three fetch providers (`http`, `tavily-extract`, `firecrawl`) all look usable and `web_fetch` throws `WEB_PROVIDER_AMBIGUOUS`. Override with env if you must:
 
 ```sh
 export DSH_WEB_FETCH_PROVIDER=tavily-extract
-```
-
-or, in `cordis.patch.yml`:
-
-```yaml
-- id: web
-  config:
-    searchProvider: tavily
-    fetchProvider: tavily-extract
 ```
 
 To use the optional **Firecrawl** page retriever instead (own key required — default credential reference `FIRECRAWL_API_KEY`):
@@ -89,8 +82,8 @@ or `fetchProvider: firecrawl` in the same `cordis.patch.yml` row. Without a Fire
 
 The `web_search` tool's output schema is provider-agnostic — the model never sees a provider name, and the API key intentionally lives outside environment variables, so "check the env" is the wrong probe. To confirm the active backend:
 
-- **Provider selection** — `~/.dsh/profiles/web/cordis.patch.yml` has the `web` row with `searchProvider: tavily`.
-- **Plugin loaded** — `~/.dsh/settings.yaml` contains a `web-search-tavily` section (only the plugin's `installSettingsSection` writes it).
+- **Provider selection** — the plugin bundle's `cordis.patch.yml` has the `web` row with `searchProvider: tavily` and `fetchProvider: tavily-extract` (the live profile patch may stay `[]`).
+- **Plugin loaded** — the profile settings document (`~/.dsh/profiles/web/settings.yaml`) carries a `web-search-tavily` section (only this plugin registers that settings namespace).
 - **Credential in place** — `TAVILY_API_KEY` exists in the credentials store (`~/.dsh/.credentials.yaml`), not in the environment.
 - **Result fingerprint** — a Tavily result carries a generated-answer summary in `content`; the built-in DeepSeek provider does not produce one.
 
@@ -104,7 +97,7 @@ This plugin now **auto-selects Tavily** (`web.searchProvider: tavily`), so a fre
 
 ## 🖥️ GUI usage (recommended for most users)
 
-Open `设置 → 插件 → 网页搜索` and expand the **Web search (Tavily)** card.
+Open `设置 → 插件` and expand the **Web search (Tavily)** card.
 
 - **Basic area (always visible)**:
   - **Status indicator** — a live badge (✅ normal / ⚠️ credits low / ✗ API error / no key) checked by the host with the **stored** key (`GET /api/tavily-status`, which reads Tavily `GET /usage` and costs no search credits); the **Refresh** button forces a re-check (auto-checks are throttled to once a minute).
@@ -211,28 +204,13 @@ cordis.patch.yml config  >  WebUI card values  >  code defaults
 | `country` | unset | boost results from one country (general topic) | ✓ |
 | `numResults` | `5` | **deprecated alias** for `maxResults` | no (use `maxResults`) |
 
-`apiKeyEnv` stays config-only deliberately: it is an advanced wiring detail. Values saved from the GUI land in `~/.dsh/settings.yaml`'s `web-search-tavily` section. Settings edits apply live — the provider re-reads the section for every operation, so no restart or re-registration is needed after changing a value from the card or the file.
+Values saved from the card land in the active profile's settings document (`~/.dsh/profiles/web/settings.yaml`, section `web-search-tavily`). Settings edits apply live — the provider re-reads every field through its `Volatile` reference for each operation, so no restart or re-registration is needed after changing a value from the card or the file.
 
-## Platform note (web GUI card visibility)
+`apiKeyEnv` stays card-only deliberately: it is an advanced wiring detail. The key itself never enters the settings document when you save it from the card — it is written through the credentials domain, addressed by the reference the section names.
 
-The web GUI serves a plugin's settings section to the browser only when its namespace is on the apiproxy allowlist (`WEB_SETTINGS_NAMESPACES` in `@deepseek-ai/dsh-host-apiproxy`). As of `0.1.0-rc.6` that list is hardcoded and the "let a plugin expose its own configuration" mechanism is deferred, so a freshly installed third-party card is filtered out even though the section is registered host-side. To make the **Web search (Tavily)** card render, add the namespace to the allowlist in your installed copy and restart dsh:
+## How the card reaches the GUI
 
-```js
-// ~/.dsh/profiles/node_modules/@deepseek-ai/dsh-host-apiproxy/lib/index.js
-// in the WEB_SETTINGS_NAMESPACES array:
-"web-search-deepseek",
-"web-search-tavily",   // ← add this line
-```
-
-The provider and all of its functionality work without this patch; only the GUI card is hidden. The patch is overwritten by `pnpm install --force` and by harness upgrades, so re-apply it after re-installing dependencies.
-
-**Apply it with the included script** (idempotent; `--check` only reports):
-
-```sh
-node scripts/patch-apiproxy.mjs --check    # report whether a patch is needed
-node scripts/patch-apiproxy.mjs            # patch every installed profile copy
-node scripts/patch-apiproxy.mjs --profile web   # patch one profile
-```
+dsh `0.2.0-rc.2` derives a plugin's settings form from its exported `Config` schema and its Loader entry id (`web-search-tavily`), then serves that namespace to the browser through the settings describe mirror — no host-side allowlist to patch, and no `ctx.settings` registration for the plugin to perform. The card is a browser half of the same package that registers itself into the Plugins page's `plugins.item` slot, gated on the Host actually serving the namespace (`configForms.whileServed`), so a deployment without this plugin's host half shows no trace of it.
 
 > **Server-side test of a stored key.** This plugin registers a host probe `POST /api/tavily-probe` that can test Tavily with a **stored** key server-side (keyless when none is set); `TavilySearchProvider.connectivityTest()` / `probe()` / `usage()` / `status()` are the programmatic host-side paths, and `GET /api/tavily-status` backs the card's status indicator. The browser cannot read stored secrets back, so the card's `Test API connection` button still requires re-entering an already-configured key.
 
@@ -247,7 +225,6 @@ High-confidence follow-ups identified in the product analysis:
 - ✅ **Usage / cost panel** — `GET /usage` in the card + live credit/token estimate (implemented).
 - ✅ **429 retry + short cache** — `retry-after`-aware backoff + optional TTL cache (implemented).
 - ✅ **Extract capability** — a Tavily Extract-backed `WebFetchProvider` registered on the existing fetch seam (implemented).
-- ✅ **apiproxy allowlist friction** — an idempotent `scripts/patch-apiproxy.mjs` (implemented).
 - ✅ **Status indicator** — `GET /api/tavily-status` (stored key, no credit cost) + card badge with refresh (implemented).
 - ✅ **Error taxonomy** — connectivity/usage failures classified as invalid key / insufficient credits / rate limited / service down / timeout / network with per-case UI copy (implemented).
 - ✅ **Cache hardening** — LRU cap (`cacheMaxEntries`) + fresh-query bypass (`cacheBypassFresh`) (implemented).
@@ -267,36 +244,36 @@ Deferred (deliberately, see the optimization review): **search-then-extract (top
 pnpm install
 pnpm run build          # tsdown → lib/index.mjs (host) + lib/client.cjs (browser, committed)
 pnpm run typecheck      # tsc --noEmit
-pnpm run test:contract  # slot-contract drift guard (no network)
-node tests/decode-check.mjs   # schema round-trip check (no network)
+pnpm run test:contract  # slot-contract guard against the real SlotCore (no network)
+pnpm run test:compat    # host/client artifact pins + schema round-trip (no network)
 pnpm test               # real-API smoke: needs TAVILY_API_KEY
 node tests/profile-boot-smoke.mjs   # install→serve wiring smoke: needs PLUGIN_TGZ
 node tests/browser-e2e.mjs          # real-browser load-outcome gate: needs PLUGIN_TGZ + Chromium
 ```
 
-The **browser E2E** (`tests/browser-e2e.mjs`) is the layer that reproduces the
-issue #1 scenario: it boots a real `dsh web`, drives the first-run wizard in a
-real browser, and asserts the plugin loads — the "Failed to load plugins /
-list slot requires options.id" banner is the exact symptom it fails on
-(verified locally on genuine rc.6 with both the broken key-only registration
-and the fixed dual-field one). Used by the CI `browser-e2e` matrix; the headless
-Chrome stall it can hit on loaded dev machines is handled by per-phase time
-budgets, a 300s watchdog, and a retry in CI.
-```
+The **profile boot smoke** (`tests/profile-boot-smoke.mjs`) is the layer that
+catches a peer-incompatible plugin: it installs the packed tarball into a fresh
+profile, boots `dsh web`, authenticates with the launch token the CLI prints,
+and asserts the shell's boot graph references the plugin's client bundle with
+the `plugins.item` registration inside it. A plugin the compatibility gate skips
+never appears in that graph.
 
-The `settings.plugin.item` slot contract drifted across released DSH versions —
-`0.1.0-rc.6` declares it a **list** slot (registration requires `id`), while
-`0.1.1-rc.x` declares it **keyed** (registration requires `key`). The card
-registers with **both** `key` and `id` (+ list-side `order`), so one
-registration is accepted by every released runtime. `pnpm run test:contract`
-parses the shipped `lib/client.cjs` and feeds its registration shape into the
-real `SlotCore` under both declaration kinds; the CI matrix
-(`.github/workflows/ci.yml`) reruns it against the published `dsh-client-ui-slots`
-cores (`0.1.0-rc.6` / `0.1.0-rc.8` / `0.1.1-rc.2`) and boots a real dsh profile
-per release (`0.1.0-rc.6` / `0.1.1-rc.2`) to verify the served bundle.
+The **browser E2E** (`tests/browser-e2e.mjs`) drives the same install in a real
+browser and asserts the LOAD OUTCOME — no "Failed to load plugins" banner in
+page text, console or page errors. Used by the CI `browser-e2e` matrix; the
+headless Chrome stall it can hit on loaded dev machines is handled by per-phase
+time budgets, a 300s watchdog, and a retry in CI.
 
-The slot-contract section above is pinned by `pnpm run test:contract` and the
-CI matrix. **Releases are fully automated and CI-gated**: bump `package.json`
+The card registers into the Plugins page's `plugins.item` **list** slot
+(declared by `@deepseek-ai/dsh-client-ui-plugin-manager`), which requires
+`options.id` — `pnpm run test:contract` parses the shipped `lib/client.cjs` and
+feeds its registration shape into the real `SlotCore`, pinning both the accepted
+shape and the failure mode of an id-less registration. The CI matrix
+(`.github/workflows/ci.yml`) reruns it against the published
+`dsh-client-ui-slots` core and boots a real `0.2.0-rc.2` profile to verify the
+served bundle.
+
+**Releases are fully automated and CI-gated**: bump `package.json`
 version and push to `main` — the `Release` workflow
 (`.github/workflows/release.yml`) waits for that commit's CI run to finish
 green, then tags `v<version>` and publishes a GitHub Release with generated

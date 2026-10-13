@@ -15,11 +15,11 @@
  * @module dsh-plugin-tavily
  */
 
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
-import { installSettingsSection, settingsNamespace } from '@deepseek-ai/dsh-settings'
-import type { WebSearchProvider, WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
+import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
+import type { WebFetchProvider, WebFetchRequest, WebFetchResult, WebSearchProvider, WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
 // Type-only: pulls the ctx.webServer Context merge so the probe route is typed.
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -31,9 +31,12 @@ import {
   TAVILY_DEFAULT_BASE_URL,
   TAVILY_DEFAULT_CACHE_BYPASS_FRESH,
   TAVILY_DEFAULT_CACHE_MAX_ENTRIES,
+  TAVILY_DEFAULT_CACHE_TTL_MS,
+  TAVILY_DEFAULT_CHUNKS_PER_SOURCE,
   TAVILY_DEFAULT_INCLUDE_ANSWER,
   TAVILY_DEFAULT_INCLUDE_RAW_CONTENT,
   TAVILY_DEFAULT_MAX_RESULTS,
+  TAVILY_DEFAULT_RETRY_MAX_ATTEMPTS,
   TAVILY_DEFAULT_SEARCH_DEPTH,
   TAVILY_DEFAULT_TIMEOUT,
   TAVILY_DEFAULT_TOPIC,
@@ -43,7 +46,7 @@ import {
   FIRECRAWL_DEFAULT_BASE_URL,
   FIRECRAWL_PROVIDER_ID,
 } from './provider'
-import type { DelegateSearch, FirecrawlProviderOptions, TavilySearchProviderOptions } from './provider'
+import type { DelegateFetch, DelegateSearch, FetchEngine, FirecrawlProviderOptions, TavilySearchProviderOptions } from './provider'
 
 export {
   TAVILY_DEFAULT_API_KEY_ENV,
@@ -68,7 +71,7 @@ export {
   FirecrawlFetchProvider,
   estimateSearchCredits,
 } from './provider'
-export type { FirecrawlProviderOptions, TavilySearchProviderOptions } from './provider'
+export type { DelegateFetch, FetchEngine, FirecrawlProviderOptions, TavilySearchProviderOptions } from './provider'
 export type { TavilyStatus, TavilyStatusCodes } from './types'
 export type { TavilyUsage } from './types'
 
@@ -79,16 +82,14 @@ export const name = 'web-search-tavily'
 export const inject = ['web', 'webServer']
 
 /**
- * Plugin config (all optional — `apply` fills env-var and constant defaults).
+ * One resolved section, as the provider reads it: every `Volatile` reference in
+ * {@link Config} unwrapped into the plain value a single operation uses.
  *
- * The schema intentionally carries NO `.default()`: the plugin framework
- * validates and normalizes config before `apply`, so a schema default would be
- * baked into the composition `base` seen by the settings card and every field
- * would look "configured from yaml". Code-level defaults live in the provider
- * resolution step, so the card can render placeholders and only mark fields the
- * yaml explicitly set as configuration-covered.
+ * The settings layer resolves the layers for us — user (WebUI) over composition
+ * (`cordis.patch.yml`) over the schema default — so this shape carries no
+ * "yaml wins" bookkeeping of its own.
  */
-export interface Config {
+interface ResolvedConfig {
   /** Literal Tavily API key; prefer {@link apiKeyEnv} so no secret enters configuration files. */
   apiKey?: string
   /** Credential reference resolved for each search; defaults to `TAVILY_API_KEY`. */
@@ -122,9 +123,9 @@ export interface Config {
   /** Include the favicon URL for each result. */
   includeFavicon?: boolean
   /** Only include these domains in results. */
-  includeDomains?: string[]
+  includeDomains?: readonly string[]
   /** Exclude these domains from results. */
-  excludeDomains?: string[]
+  excludeDomains?: readonly string[]
   /** Boost results from one country (general topic). */
   country?: string
   /** Default result count when a request carries no `maxResults`. Defaults to 5. */
@@ -148,7 +149,7 @@ export interface Config {
    * credentials store / environment. A search rotates through the ring on
    * key-level failures (429 / invalid key / insufficient credits).
    */
-  apiKeyRefs?: string[]
+  apiKeyRefs?: readonly string[]
   /** How the answer and sources are formatted for the model: `plain` (default) or `footnote` (numbered citations). */
   citeFormat?: 'plain' | 'footnote'
   /** On a Tavily-side failure (timeout / network / 5xx), answer via the official DeepSeek search. `none` (default) or `deepseek`. */
@@ -162,73 +163,179 @@ export interface Config {
   /** @deprecated Use {@link maxResults} instead. */
   numResults?: number
   /**
-  /**
    * Which engine answers `web_search`. `tavily` (default): this provider; if a
    * key is set, Tavily with that key, else keyless. `deepseek`: the official
    * DeepSeek search (useful to switch back without uninstalling). This is the
    * card's engine switch — the single, non-overlapping provider selector.
    */
   engine?: 'tavily' | 'deepseek'
+  /**
+   * Which engine answers `web_fetch`. `tavily-extract` (default): this plugin's
+   * Extract provider. `http`: the official HTTP retriever. `firecrawl`: the
+   * Firecrawl scrape provider (own key, default ref `FIRECRAWL_API_KEY`). The
+   * plugin stays elected as `web.fetchProvider: tavily-extract`; this switch
+   * delegates underneath so the seam is never ambiguous.
+   */
+  fetchEngine?: FetchEngine
 }
 
-export const Config: z<Config> = z.object({
-  apiKey: z.string().role('secret').description('Literal Tavily API key. Prefer storing the key through the credentials service instead.'),
-  apiKeyEnv: z.string().role('credential-ref').description('Credential reference (environment variable name) resolved for each search.'),
-  baseURL: z.string().description('Tavily-compatible endpoint base; `/search` is appended.'),
-  searchDepth: z.union(['basic', 'advanced', 'fast', 'ultra-fast'] as const).description('Search depth: basic (balanced), advanced (deeper), fast, ultra-fast (lowest latency).'),
-  topic: z.union(['general', 'news', 'finance'] as const).description('Search topic: general web, news, or finance.'),
-  days: z.number().step(1).min(1).max(365).description('Recency window in days; used with news/finance topics.'),
-  includeAnswer: z.union([z.boolean(), z.union(['basic', 'advanced'] as const)]).description('Answer request: true/basic quick, advanced detailed.'),
-  includeRawContent: z.union([z.boolean(), z.union(['markdown', 'text'] as const)]).description('Raw page content: boolean, markdown, or text; greatly increases context token usage.'),
-  timeout: z.number().step(100).min(1000).description('Request timeout in milliseconds.'),
-  chunksPerSource: z.number().step(1).min(1).max(3).description('Snippet chunks per source (1–3); larger is richer, more tokens.'),
-  timeRange: z.union(['day', 'week', 'month', 'year', 'd', 'w', 'm', 'y'] as const).description('Recency preset for news/finance topics.'),
-  startDate: z.string().description('Include only results after this YYYY-MM-DD date.'),
-  endDate: z.string().description('Include only results before this YYYY-MM-DD date.'),
-  includeImages: z.boolean().description('Collect query-related and per-source images.'),
-  includeImageDescriptions: z.boolean().description('With includeImages, add a description per image.'),
-  includeFavicon: z.boolean().description('Include the favicon URL for each result.'),
-  includeDomains: z.array(z.string()).description('Only include these domains in results.'),
-  excludeDomains: z.array(z.string()).description('Exclude these domains from results.'),
-  country: z.string().description('Boost results from one country (general topic).'),
-  maxResults: z.number().step(1).min(1).max(20).description('Default number of web results per search.'),
-  retryMaxAttempts: z.number().step(1).min(0).max(5).description('Extra attempts after a rate-limited (429) response.'),
-  cacheTtlSeconds: z.number().step(1).min(0).max(3600).description('Query-cache TTL in seconds (0 disables the cache).'),
-  cacheMaxEntries: z.number().step(1).min(1).max(10000).description('Maximum cached search entries (LRU cap; the oldest entry is evicted past it).'),
-  cacheBypassFresh: z.boolean().description('Skip the result cache for recency-sensitive searches (news/finance topic or a time window).'),
-  cacheFile: z.string().description('Optional JSON file the result cache is persisted to (`~/` expands; relative paths resolve against the working directory); unset/empty disables persistence.'),
-  debug: z.boolean().description('Concise per-search debug logging (never the key or raw response bodies).'),
-  apiKeyRefs: z.array(z.string().role('credential-ref')).description('Ordered extra credential references forming the multi-key rotation ring (refs only — keys stay in the credentials store / environment).'),
-  citeFormat: z.union(['plain', 'footnote'] as const).description('How the answer and sources are formatted for the model: plain (Tavily answer alone) or footnote (numbered citation block).'),
-  fallbackEngine: z.union(['none', 'deepseek'] as const).description('On a Tavily-side failure (timeout / network / 5xx), answer via the official DeepSeek search instead.'),
-  firecrawlBaseURL: z.string().description('Optional Firecrawl fetch provider endpoint base; `/scrape` is appended.'),
-  firecrawlApiKey: z.string().role('secret').description('Optional Firecrawl literal API key; prefer the firecrawlApiKeyEnv credential reference.'),
-  firecrawlApiKeyEnv: z.string().role('credential-ref').description('Firecrawl credential reference resolved for each fetch (default FIRECRAWL_API_KEY).'),
-  numResults: z.number().step(1).min(1).max(20).description('Legacy alias for maxResults; prefer maxResults.'),
-  engine: z.union(['tavily', 'deepseek'] as const).description('Answer web_search with Tavily (keyless if no key) or the official DeepSeek provider.'),
+/**
+ * Plugin config, as cordis hands it to {@link apply}: one `Volatile` reference
+ * per field. A reference is stable for the life of the plugin while its value
+ * is updated in place, so `apply` reads every field per operation instead of
+ * capturing the value it saw at mount — a WebUI edit then reaches the next
+ * search without a reload.
+ *
+ * Fields the schema declares a `.default()` for are non-optional here; the rest
+ * stay `| undefined` because a deployment may leave them out entirely.
+ */
+export interface Config {
+  /** Literal Tavily API key; prefer {@link Config.apiKeyEnv} so no secret enters configuration files. */
+  apiKey: Volatile<string | undefined>
+  /** Credential reference resolved for each search; defaults to `TAVILY_API_KEY`. */
+  apiKeyEnv: Volatile<string>
+  /** Endpoint base; `/search` is appended. Falls back to the launch environment, then the public API. */
+  baseURL: Volatile<string | undefined>
+  /** Search depth sent as Tavily's `search_depth`. */
+  searchDepth: Volatile<'basic' | 'advanced' | 'fast' | 'ultra-fast'>
+  /** Topic sent as Tavily's `topic`. */
+  topic: Volatile<'general' | 'news' | 'finance'>
+  /** Recency window in days; sent only when set (news/finance topics). */
+  days: Volatile<number | undefined>
+  /** Answer request: quick (`true`/`basic`) or detailed (`advanced`). */
+  includeAnswer: Volatile<boolean | 'basic' | 'advanced'>
+  /** Raw content request: boolean, `markdown`, or `text`. */
+  includeRawContent: Volatile<boolean | 'markdown' | 'text'>
+  /** Request timeout in milliseconds. */
+  timeout: Volatile<number>
+  /** Snippet chunks per source (1–3). */
+  chunksPerSource: Volatile<number>
+  /** Recency preset for news/finance topics (e.g. `day`, `week`, `month`). */
+  timeRange: Volatile<'day' | 'week' | 'month' | 'year' | 'd' | 'w' | 'm' | 'y' | undefined>
+  /** Include only results published/updated after this `YYYY-MM-DD`. */
+  startDate: Volatile<string | undefined>
+  /** Include only results published/updated before this `YYYY-MM-DD`. */
+  endDate: Volatile<string | undefined>
+  /** Collect query-related and per-source images. */
+  includeImages: Volatile<boolean>
+  /** With `includeImages`, add a description per image. */
+  includeImageDescriptions: Volatile<boolean>
+  /** Include the favicon URL for each result. */
+  includeFavicon: Volatile<boolean>
+  /** Only include these domains in results. */
+  includeDomains: Volatile<string[]>
+  /** Exclude these domains from results. */
+  excludeDomains: Volatile<string[]>
+  /** Boost results from one country (general topic). */
+  country: Volatile<string | undefined>
+  /** Default result count when a request carries no `maxResults`. */
+  maxResults: Volatile<number>
+  /** Extra attempts after a rate-limited (429) response. */
+  retryMaxAttempts: Volatile<number>
+  /** Query-cache TTL in seconds; `0` disables the in-memory result cache. */
+  cacheTtlSeconds: Volatile<number>
+  /** Maximum cached search entries (LRU cap); the oldest entry is evicted past it. */
+  cacheMaxEntries: Volatile<number>
+  /** Skip the result cache for recency-sensitive searches (news/finance topic or a time window). */
+  cacheBypassFresh: Volatile<boolean>
+  /** Optional JSON file the result cache is persisted to (survives restarts); `~/` expands, relative = cwd. */
+  cacheFile: Volatile<string | undefined>
+  /** Concise per-search debug logging (never the key or raw response bodies). */
+  debug: Volatile<boolean>
+  /**
+   * Ordered list of additional credential references (e.g. `TAVILY_API_KEY_1`,
+   * `TAVILY_API_KEY_2`) forming the multi-key rotation ring together with
+   * {@link Config.apiKey} and {@link Config.apiKeyEnv}. Refs only — keys stay in
+   * the credentials store / environment. A search rotates through the ring on
+   * key-level failures (429 / invalid key / insufficient credits).
+   */
+  apiKeyRefs: Volatile<string[]>
+  /** How the answer and sources are formatted for the model: `plain` (default) or `footnote` (numbered citations). */
+  citeFormat: Volatile<'plain' | 'footnote'>
+  /** On a Tavily-side failure (timeout / network / 5xx), answer via the official DeepSeek search. `none` (default) or `deepseek`. */
+  fallbackEngine: Volatile<'none' | 'deepseek'>
+  /** Optional Firecrawl fetch provider: endpoint base; `/scrape` appended. */
+  firecrawlBaseURL: Volatile<string | undefined>
+  /** Optional Firecrawl literal API key; prefer {@link Config.firecrawlApiKeyEnv}. */
+  firecrawlApiKey: Volatile<string | undefined>
+  /** Firecrawl credential reference resolved for each fetch; defaults to `FIRECRAWL_API_KEY`. */
+  firecrawlApiKeyEnv: Volatile<string>
+  /** @deprecated Use {@link Config.maxResults} instead. */
+  numResults: Volatile<number | undefined>
+  /**
+   * Which engine answers `web_search`. `tavily` (default): this provider; if a
+   * key is set, Tavily with that key, else keyless. `deepseek`: the official
+   * DeepSeek search (useful to switch back without uninstalling). This is the
+   * card's engine switch — the single, non-overlapping provider selector.
+   */
+  engine: Volatile<'tavily' | 'deepseek'>
+  /**
+   * Which engine answers `web_fetch`. `tavily-extract` (default): this plugin's
+   * Extract provider. `http`: the official HTTP retriever. `firecrawl`: the
+   * Firecrawl scrape provider (own key, default ref `FIRECRAWL_API_KEY`). The
+   * plugin stays elected as `web.fetchProvider: tavily-extract`; this switch
+   * delegates underneath so the seam is never ambiguous.
+   */
+  fetchEngine: Volatile<FetchEngine>
+}
+
+export const Config = z.object({
+  apiKey: z.string().role('secret').description('Literal Tavily API key. Prefer storing the key through the credentials service instead.').volatile(),
+  apiKeyEnv: z.string().role('credential-ref').description('Credential reference (environment variable name) resolved for each search.').default(TAVILY_DEFAULT_API_KEY_ENV).volatile(),
+  baseURL: z.string().description('Tavily-compatible endpoint base; `/search` is appended.').volatile(),
+  searchDepth: z.union(['basic', 'advanced', 'fast', 'ultra-fast'] as const).description('Search depth: basic (balanced), advanced (deeper), fast, ultra-fast (lowest latency).').default(TAVILY_DEFAULT_SEARCH_DEPTH).volatile(),
+  topic: z.union(['general', 'news', 'finance'] as const).description('Search topic: general web, news, or finance.').default(TAVILY_DEFAULT_TOPIC).volatile(),
+  days: z.number().step(1).min(1).max(365).description('Recency window in days; used with news/finance topics.').volatile(),
+  includeAnswer: z.union([z.boolean(), z.union(['basic', 'advanced'] as const)]).description('Answer request: true/basic quick, advanced detailed.').default(TAVILY_DEFAULT_INCLUDE_ANSWER).volatile(),
+  includeRawContent: z.union([z.boolean(), z.union(['markdown', 'text'] as const)]).description('Raw page content: boolean, markdown, or text; greatly increases context token usage.').default(TAVILY_DEFAULT_INCLUDE_RAW_CONTENT).volatile(),
+  timeout: z.number().step(100).min(1000).description('Request timeout in milliseconds.').default(TAVILY_DEFAULT_TIMEOUT).volatile(),
+  chunksPerSource: z.number().step(1).min(1).max(3).description('Snippet chunks per source (1–3); larger is richer, more tokens.').default(TAVILY_DEFAULT_CHUNKS_PER_SOURCE).volatile(),
+  timeRange: z.union(['day', 'week', 'month', 'year', 'd', 'w', 'm', 'y'] as const).description('Recency preset for news/finance topics.').volatile(),
+  startDate: z.string().description('Include only results after this YYYY-MM-DD date.').volatile(),
+  endDate: z.string().description('Include only results before this YYYY-MM-DD date.').volatile(),
+  includeImages: z.boolean().description('Collect query-related and per-source images.').default(false).volatile(),
+  includeImageDescriptions: z.boolean().description('With includeImages, add a description per image.').default(false).volatile(),
+  includeFavicon: z.boolean().description('Include the favicon URL for each result.').default(false).volatile(),
+  includeDomains: z.array(z.string()).description('Only include these domains in results.').volatile(),
+  excludeDomains: z.array(z.string()).description('Exclude these domains from results.').volatile(),
+  country: z.string().description('Boost results from one country (general topic).').volatile(),
+  maxResults: z.number().step(1).min(1).max(20).description('Default number of web results per search.').default(TAVILY_DEFAULT_MAX_RESULTS).volatile(),
+  retryMaxAttempts: z.number().step(1).min(0).max(5).description('Extra attempts after a rate-limited (429) response.').default(TAVILY_DEFAULT_RETRY_MAX_ATTEMPTS).volatile(),
+  cacheTtlSeconds: z.number().step(1).min(0).max(3600).description('Query-cache TTL in seconds (0 disables the cache).').default(TAVILY_DEFAULT_CACHE_TTL_MS / 1000).volatile(),
+  cacheMaxEntries: z.number().step(1).min(1).max(10000).description('Maximum cached search entries (LRU cap; the oldest entry is evicted past it).').default(TAVILY_DEFAULT_CACHE_MAX_ENTRIES).volatile(),
+  cacheBypassFresh: z.boolean().description('Skip the result cache for recency-sensitive searches (news/finance topic or a time window).').default(TAVILY_DEFAULT_CACHE_BYPASS_FRESH).volatile(),
+  cacheFile: z.string().description('Optional JSON file the result cache is persisted to (`~/` expands; relative paths resolve against the working directory); unset/empty disables persistence.').volatile(),
+  debug: z.boolean().description('Concise per-search debug logging (never the key or raw response bodies).').default(false).volatile(),
+  apiKeyRefs: z.array(z.string().role('credential-ref')).description('Ordered extra credential references forming the multi-key rotation ring (refs only — keys stay in the credentials store / environment).').volatile(),
+  citeFormat: z.union(['plain', 'footnote'] as const).description('How the answer and sources are formatted for the model: plain (Tavily answer alone) or footnote (numbered citation block).').default('plain').volatile(),
+  fallbackEngine: z.union(['none', 'deepseek'] as const).description('On a Tavily-side failure (timeout / network / 5xx), answer via the official DeepSeek search instead.').default('none').volatile(),
+  firecrawlBaseURL: z.string().description('Optional Firecrawl fetch provider endpoint base; `/scrape` is appended.').volatile(),
+  firecrawlApiKey: z.string().role('secret').description('Optional Firecrawl literal API key; prefer the firecrawlApiKeyEnv credential reference.').volatile(),
+  firecrawlApiKeyEnv: z.string().role('credential-ref').description('Firecrawl credential reference resolved for each fetch (default FIRECRAWL_API_KEY).').default(FIRECRAWL_DEFAULT_API_KEY_ENV).volatile(),
+  numResults: z.number().step(1).min(1).max(20).description('Legacy alias for maxResults; prefer maxResults.').volatile(),
+  engine: z.union(['tavily', 'deepseek'] as const).description('Answer web_search with Tavily (keyless if no key) or the official DeepSeek provider.').default('tavily').volatile(),
+  fetchEngine: z.union(['tavily-extract', 'http', 'firecrawl'] as const).description('Answer web_fetch with Tavily Extract (default), the official HTTP retriever, or Firecrawl.').default('tavily-extract').volatile(),
 })
 
 /** Settings namespace carrying this provider's endpoint, depth, topic, and key reference. */
-export const WEB_SEARCH_TAVILY_SETTINGS_NAMESPACE = settingsNamespace('web-search-tavily')
+export const WEB_SEARCH_TAVILY_SETTINGS_NAMESPACE = 'web-search-tavily'
 
 /**
  * Project a resolved section into the options the provider serves its next
- * search with. The plugin framework validates/normalizes the composition entry,
- * but we deliberately keep code-level defaults here so the configuration schema
- * stays default-free (see {@link Config}).
+ * search with.
  *
- * Priority order: yaml/composition entry (`entry`) > WebUI section (`config`)
- * > code defaults. Since the settings resolver already layers `base` below
- * `user`, the explicit entry fields are re-applied here so a yaml value can
- * never be silently shadowed by a stale WebUI value.
+ * The settings layer already resolved the layers for us — user (WebUI) over
+ * composition (`cordis.patch.yml`) over the schema default — so the values here
+ * are authoritative as they stand. Only values the schema leaves open (the
+ * endpoint, the key) fall through to the launch environment and the code
+ * constants.
  *
- * @param ctx - plugin context supplying the credential plane.
- * @param config - the currently authoritative settings-section value.
- * @param entry - the plugin's composition entry (cordis.patch.yml `config` block).
+ * @param ctx - plugin context supplying the credential and environment planes.
+ * @param config - the currently authoritative section, unwrapped from its references.
  * @returns options for one search.
  */
-function resolveOptions(ctx: Context, config: Config, entry: Config): TavilySearchProviderOptions {
-  const effective = { ...config, ...definedConfig(entry) }
+function resolveOptions(ctx: Context, config: ResolvedConfig): TavilySearchProviderOptions {
+  const effective = config
   const apiKeyEnv = credentialRef(effective.apiKeyEnv ?? TAVILY_DEFAULT_API_KEY_ENV)
   const literalApiKey = effective.apiKey !== undefined && effective.apiKey.length > 0
     ? effective.apiKey
@@ -238,9 +345,9 @@ function resolveOptions(ctx: Context, config: Config, entry: Config): TavilySear
     resolveApiKey: async () => {
       const credentials = ctx.get('credentials')
       if (credentials !== undefined) return (await credentials.resolve(apiKeyEnv))?.value
-      // Without the seam the environment is the whole credential plane.
-      const ambient = process.env[apiKeyEnv]
-      return ambient !== undefined && ambient.length > 0 ? ambient : undefined
+      // Without the seam the launching environment is the whole credential plane.
+      const ambient = launchEnvironmentOf(ctx).get(apiKeyEnv)
+      return ambient !== undefined && ambient.value.length > 0 ? ambient.value : undefined
     },
     // The multi-key rotation ring resolves each configured reference in order
     // through the same credential plane the single key uses.
@@ -252,8 +359,8 @@ function resolveOptions(ctx: Context, config: Config, entry: Config): TavilySear
         if (credentials !== undefined) {
           out.push((await credentials.resolve(reference))?.value)
         } else {
-          const ambient = process.env[ref]
-          out.push(ambient !== undefined && ambient.length > 0 ? ambient : undefined)
+          const ambient = launchEnvironmentOf(ctx).get(reference)
+          out.push(ambient !== undefined && ambient.value.length > 0 ? ambient.value : undefined)
         }
       }
       return out
@@ -289,6 +396,7 @@ function resolveOptions(ctx: Context, config: Config, entry: Config): TavilySear
     ...effective.apiKeyRefs !== undefined ? { apiKeyRefs: effective.apiKeyRefs } : {},
     ...effective.citeFormat !== undefined ? { citeFormat: effective.citeFormat } : {},
     ...effective.fallbackEngine !== undefined ? { fallbackEngine: effective.fallbackEngine } : {},
+    fetchEngine: effective.fetchEngine ?? 'tavily-extract',
     log: (message: string) => { ctx.logger('dsh-plugin-tavily').info(message) },
   }
 }
@@ -316,6 +424,21 @@ function deepseekSearch(ctx: Context): DelegateSearch {
 }
 
 /**
+ * Build a fetch delegate for the card's fetch-engine switch (`http` /
+ * `firecrawl`). Same internal-map read as {@link deepseekSearch}: the web seam
+ * has no public provider-lookup API. An absent map or missing/unavailable
+ * provider yields `undefined` so the extract provider can throw a clear error.
+ */
+function registeredFetch(ctx: Context, id: Exclude<FetchEngine, 'tavily-extract'>): DelegateFetch {
+  return async (request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult | undefined> => {
+    const web = ctx.web as unknown as { fetchProviders?: Map<string, WebFetchProvider> }
+    const provider = web.fetchProviders?.get(id)
+    if (provider === undefined || !provider.available()) return undefined
+    return provider.fetch(request, signal)
+  }
+}
+
+/**
  * Resolve the web seam's configured search-provider id (`config.searchProvider`
  * ?? `DSH_WEB_SEARCH_PROVIDER`), or `undefined` when selection is left to the
  * seam's auto-selection rules.
@@ -330,16 +453,15 @@ function configuredSearchProviderId(ctx: Context): string | undefined {
 
 /**
  * Project the resolved section into options for the optional Firecrawl fetch
- * provider. Same priority contract as {@link resolveOptions}: yaml/composition
- * entry > WebUI section > code defaults. Firecrawl only answers URL retrieval
- * (the fetch seam); search always stays on Tavily.
- * @param ctx - plugin context supplying the credential plane.
- * @param config - the currently authoritative settings-section value.
- * @param entry - the plugin's composition entry.
+ * provider. Same contract as {@link resolveOptions}: the settings layer has
+ * already resolved user over composition over default. Firecrawl only answers
+ * URL retrieval (the fetch seam); search always stays on Tavily.
+ * @param ctx - plugin context supplying the credential and environment planes.
+ * @param config - the currently authoritative section, unwrapped from its references.
  * @returns options for one Firecrawl fetch.
  */
-function resolveFirecrawlOptions(ctx: Context, config: Config, entry: Config): FirecrawlProviderOptions {
-  const effective = { ...config, ...definedConfig(entry) }
+function resolveFirecrawlOptions(ctx: Context, config: ResolvedConfig): FirecrawlProviderOptions {
+  const effective = config
   const apiKeyEnv = credentialRef(effective.firecrawlApiKeyEnv ?? FIRECRAWL_DEFAULT_API_KEY_ENV)
   const literalKey = effective.firecrawlApiKey !== undefined && effective.firecrawlApiKey.length > 0
     ? effective.firecrawlApiKey
@@ -349,8 +471,8 @@ function resolveFirecrawlOptions(ctx: Context, config: Config, entry: Config): F
     resolveApiKey: async () => {
       const credentials = ctx.get('credentials')
       if (credentials !== undefined) return (await credentials.resolve(apiKeyEnv))?.value
-      const ambient = process.env[apiKeyEnv]
-      return ambient !== undefined && ambient.length > 0 ? ambient : undefined
+      const ambient = launchEnvironmentOf(ctx).get(apiKeyEnv)
+      return ambient !== undefined && ambient.value.length > 0 ? ambient.value : undefined
     },
     apiKeyEnv,
     baseURL: effective.firecrawlBaseURL ?? FIRECRAWL_DEFAULT_BASE_URL,
@@ -360,34 +482,83 @@ function resolveFirecrawlOptions(ctx: Context, config: Config, entry: Config): F
   }
 }
 
+/**
+ * Unwrap every `Volatile` reference of one validated section into the plain
+ * values a single operation reads.
+ *
+ * The plugin framework no longer routes a provider's config through a settings
+ * section it installs itself: `dsh-settings` derives the form from the exported
+ * {@link Config} schema and the Loader entry id, resolves the layers, and keeps
+ * the reference in place. Reading the reference per operation is what makes a
+ * WebUI edit reach the next search.
+ * @param config - the validated config handed to {@link apply}.
+ * @returns the plain values, with `undefined` for fields no layer set.
+ */
+function readConfig(config: Config): ResolvedConfig {
+  return {
+    apiKey: config.apiKey.get(),
+    apiKeyEnv: config.apiKeyEnv.get(),
+    baseURL: config.baseURL.get(),
+    searchDepth: config.searchDepth.get(),
+    topic: config.topic.get(),
+    days: config.days.get(),
+    includeAnswer: config.includeAnswer.get(),
+    includeRawContent: config.includeRawContent.get(),
+    timeout: config.timeout.get(),
+    chunksPerSource: config.chunksPerSource.get(),
+    timeRange: config.timeRange.get(),
+    startDate: config.startDate.get(),
+    endDate: config.endDate.get(),
+    includeImages: config.includeImages.get(),
+    includeImageDescriptions: config.includeImageDescriptions.get(),
+    includeFavicon: config.includeFavicon.get(),
+    includeDomains: config.includeDomains.get(),
+    excludeDomains: config.excludeDomains.get(),
+    country: config.country.get(),
+    maxResults: config.maxResults.get(),
+    retryMaxAttempts: config.retryMaxAttempts.get(),
+    cacheTtlSeconds: config.cacheTtlSeconds.get(),
+    cacheMaxEntries: config.cacheMaxEntries.get(),
+    cacheBypassFresh: config.cacheBypassFresh.get(),
+    cacheFile: config.cacheFile.get(),
+    debug: config.debug.get(),
+    apiKeyRefs: config.apiKeyRefs.get(),
+    citeFormat: config.citeFormat.get(),
+    fallbackEngine: config.fallbackEngine.get(),
+    firecrawlBaseURL: config.firecrawlBaseURL.get(),
+    firecrawlApiKey: config.firecrawlApiKey.get(),
+    firecrawlApiKeyEnv: config.firecrawlApiKeyEnv.get(),
+    numResults: config.numResults.get(),
+    engine: config.engine.get(),
+    fetchEngine: config.fetchEngine.get(),
+  }
+}
+
 /** Register the Tavily search provider with `ctx.web`. */
 export function apply(ctx: Context, config: Config): void {
-  const entry = config
-  let current: () => Config = () => config
-  installSettingsSection(ctx, WEB_SEARCH_TAVILY_SETTINGS_NAMESPACE, Config, config, {
-    setSource: (source) => {
-      current = source
-    },
-    // The registration carries no resolved value: the provider projects the
-    // section per search, so a committed change needs no re-registration.
-    onChange: () => {},
-  })
+  // One read per operation, never a snapshot captured at mount: the references
+  // stay stable while their values are replaced by a settings write.
+  const current = (): ResolvedConfig => readConfig(config)
   const provider = new TavilySearchProvider(
-    () => resolveOptions(ctx, current(), entry),
+    () => resolveOptions(ctx, current()),
     // When the card's engine switch is `deepseek`, answer through the official
     // DeepSeek provider (the one registered by dsh-web-search-deepseek).
     () => deepseekSearch(ctx),
   )
   ctx.web.registerSearchProvider(provider)
-  // Dual-half: also register a Tavily Extract-backed fetch provider. Selecting
-  // it is opt-in via `fetchProvider: tavily-extract` (or DSH_WEB_FETCH_PROVIDER).
+  // Dual-half: also register a Tavily Extract-backed fetch provider. The
+  // plugin's cordis.patch.yml elects it (`fetchProvider: tavily-extract`).
   ctx.web.registerFetchProvider(
-    new TavilyExtractProvider(() => resolveOptions(ctx, current(), entry)),
+    new TavilyExtractProvider(
+      () => resolveOptions(ctx, current()),
+      (id) => registeredFetch(ctx, id),
+    ),
   )
-  // Optional second fetch provider: Firecrawl-backed page retrieval, inert
-  // until `fetchProvider: firecrawl` is selected AND its own key resolves.
+  // Optional second fetch provider: Firecrawl-backed page retrieval. The card's
+  // fetch-engine switch delegates here while `tavily-extract` stays elected;
+  // yaml `fetchProvider: firecrawl` still selects it directly.
   ctx.web.registerFetchProvider(
-    new FirecrawlFetchProvider(() => resolveFirecrawlOptions(ctx, current(), entry)),
+    new FirecrawlFetchProvider(() => resolveFirecrawlOptions(ctx, current())),
   )
   // Server-side probe so the card can test a stored key (browsers cannot read
   // stored secrets back). POST /api/tavily-probe { apiKey?, clearKey? }.
@@ -497,14 +668,4 @@ function warnIfNotActiveSearchProvider(ctx: Context): void {
       + ` If web_search is answered by another provider (e.g. deepseek) and reports a missing DeepSeek key, ${FIX}`,
     )
   }
-}
-
-/** Copy only explicitly defined entry fields, so validation-added keys never count as yaml overrides. */
-function definedConfig(config: Config): Partial<Config> {
-  const result: Record<string, unknown> = {}
-  for (const key of Object.keys(config) as (keyof Config)[]) {
-    const value = config[key]
-    if (value !== undefined) result[key] = value
-  }
-  return result as Partial<Config>
 }

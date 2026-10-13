@@ -7,24 +7,18 @@
  * asked for and could not preview; staged text makes what is on screen exactly
  * what a save would store.
  *
- * A field shows its effective value — unless the composition layer pins it. The
- * card deliberately implements the plugin's priority contract:
- *
- *   yaml/composition entry (`base`) > WebUI user layer > code default
- *
- * A field present in the composition `base` is rendered from that value and
- * disabled, because the plugin host re-applies the entry over any WebUI value.
- * A field present in the user layer is marked overridden. A field present in
- * neither is rendered empty (or as its visible checkbox default) so the
- * placeholder can advertise the code default.
+ * A field shows its effective value — the user layer over the composition
+ * layer over the schema default — and whether the user layer carries it. That
+ * presence, not a value comparison, is what marks a field overridden: an
+ * override equal to the composition default is still an override.
  *
  * Self-contained: this plugin's client bundle cannot import the settings
  * shell's internals (client bundle purity gate), so the staged-form model the
  * product's cards share is mirrored here at the size this card needs.
  */
 
-import type { SettingsScope, SettingsScopeSnapshot } from '@deepseek-ai/dsh-client-runtime/client'
-import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
+import { createSnapshotStore, type SnapshotStore } from './snapshot-store.ts'
 
 /** The write one field's staged text performs when the card is saved. */
 export type FieldWrite =
@@ -84,6 +78,11 @@ export interface CardFieldState {
    * Whether the field is pinned by the composition layer (yaml config). Such
    * fields are disabled and show a dedicated badge; WebUI edits cannot override
    * them.
+   *
+   * The settings layer this card now writes through has no composition-pin
+   * concept: the composition entry is simply the layer a clear reverts to, and
+   * the user layer wins over it. The flag survives as the controls' render
+   * contract, and this card never raises it.
    */
   configCovered: boolean
   /** Whether the draft is not a value this field accepts, which blocks saving. */
@@ -287,6 +286,7 @@ export class CardForm<T> {
   private readonly secretSpecs: Map<string, CardSecretSpec>
   private readonly staged = new Map<string, StagedEdit>()
   private readonly listeners = new Set<() => void>()
+  private readonly unsubscribe: () => void
   private saving = false
   private failed = false
 
@@ -296,13 +296,19 @@ export class CardForm<T> {
    * @param secrets - the card's write-only controls, written outside the section.
    */
   constructor(
-    private readonly scope: SettingsScope<T>,
+    private readonly scope: ConfigForm<T>,
     specs: CardFieldSpec[],
     secrets: CardSecretSpec[] = [],
   ) {
     this.specs = new Map(specs.map(spec => [spec.field, spec]))
     this.secretSpecs = new Map(secrets.map(spec => [spec.field, spec]))
-    scope.subscribe(() => { this.publish() })
+    this.unsubscribe = scope.subscribe(() => { this.publish() })
+  }
+
+  /** Release the form's accepted-value subscription. */
+  dispose(): void {
+    this.unsubscribe()
+    this.listeners.clear()
   }
 
   /**
@@ -345,28 +351,14 @@ export class CardForm<T> {
     }
     const spec = this.spec(field)
     if (staged === undefined) {
-      if (this.storedBase(field)) {
-        return {
-          text: spec.format(this.baseValue(field)),
-          overridden: false,
-          configCovered: true,
-          invalid: false,
-        }
-      }
-      if (this.stored(field)) {
-        return {
-          text: spec.format(this.userValue(field)),
-          overridden: true,
-          configCovered: false,
-          invalid: false,
-        }
-      }
-      return {
-        text: spec.fallback !== undefined ? spec.format(spec.fallback) : '',
-        overridden: false,
-        configCovered: false,
-        invalid: false,
-      }
+      // The effective value already layers user over composition over schema
+      // default, so it is what the control shows; the badge reports the user
+      // layer's own presence, which is what a clear would remove.
+      const value = this.sectionValue(field)
+      const text = value === undefined
+        ? spec.fallback !== undefined ? spec.format(spec.fallback) : ''
+        : spec.format(value)
+      return { text, overridden: this.stored(field), configCovered: false, invalid: false }
     }
     const write = staged.clear ? { kind: 'clear' as const } : spec.parse(staged.text)
     return {
@@ -456,16 +448,18 @@ export class CardForm<T> {
 
   private async clear(field: string): Promise<boolean> {
     const user = this.userLayer() ?? {}
+    let landed = true
     for (const name of this.allNames(field)) {
-      if (Object.hasOwn(user, name)) await this.scope.unset(name)
+      if (Object.hasOwn(user, name)) landed = await this.scope.unset(name) && landed
     }
-    const remaining = this.userLayer() ?? {}
-    return !this.allNames(field).some(name => Object.hasOwn(remaining, name))
+    return landed
   }
 
   private async store(field: string, value: unknown): Promise<boolean> {
-    await this.scope.set(field, value)
-    return this.userLayer()?.[field] === value
+    // The form answers for acceptance: the Host folds the write's own revision
+    // back into the snapshot, so a value comparison here would compare across
+    // two copies of a structured value and report a landed write as a failure.
+    return await this.scope.set(field, value)
   }
 
   private stage(field: string, edit: StagedEdit): void {
@@ -482,7 +476,7 @@ export class CardForm<T> {
     return spec
   }
 
-  private snapshotOf(): SettingsScopeSnapshot<T> {
+  private snapshotOf(): ConfigFormSnapshot<T> {
     return this.scope.getSnapshot()
   }
 
@@ -507,23 +501,9 @@ export class CardForm<T> {
     return this.snapshotOf().user as Record<string, unknown> | undefined
   }
 
-  private userValue(field: string): unknown {
-    const user = this.userLayer()
-    if (user === undefined) return undefined
-    for (const name of this.allNames(field)) {
-      if (Object.hasOwn(user, name)) return user[name]
-    }
-    return undefined
-  }
-
   private stored(field: string): boolean {
     const user = this.userLayer()
     return user !== undefined && this.allNames(field).some(name => Object.hasOwn(user, name))
-  }
-
-  private storedBase(field: string): boolean {
-    const base = this.snapshotOf().base as Record<string, unknown> | undefined
-    return base !== undefined && this.allNames(field).some(name => Object.hasOwn(base, name))
   }
 
   private publish(): void {

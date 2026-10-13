@@ -2,17 +2,31 @@
  * Real-profile boot smoke for the built dsh-plugin-tavily.
  *
  * Installs the packed plugin into a fresh dsh web profile, boots `dsh web`
- * headless, and asserts the server comes up, the plugin's client bundle is
- * served with the dual-field card registration (`key` + `id` + `order`), and
- * no plugin-load failure markers appear in the boot log. This is the
- * install→serve wiring check; the slot-contract semantics of the served
- * registration are pinned separately by `tests/slot-contract-compat.mjs`
- * (run per `@deepseek-ai/dsh-client-ui-slots` version).
+ * headless, authenticates with the launch token the CLI prints, and asserts:
+ *
+ *   1. the plugin was accepted (the compatibility gate did not skip it as an
+ *      incompatible plugin — the failure this test exists to keep from
+ *      returning);
+ *   2. the shell's boot graph references the plugin's client bundle;
+ *   3. the served bytes carry the `plugins.item` card registration (`id` +
+ *      `order`) and the `whileServed` gate;
+ *   4. no plugin-load failure markers appear in the boot log.
+ *
+ * dsh 0.2.0-rc.2 serves plugin client code through a COMBO route
+ * (`/plugins/??<id>/client.js,<id>/client.js&rev=<hash>`) behind a
+ * cookie-session gate: `GET /?token=<launch token>` answers 303 with the
+ * session cookie, and every later request must carry it. The plugin's own
+ * bytes are therefore located through the reference the document emits, not
+ * through a fixed per-package URL.
+ *
+ * The slot-contract semantics of the served registration are pinned separately
+ * by `tests/slot-contract-compat.mjs` (run per `@deepseek-ai/dsh-client-ui-slots`
+ * version).
  *
  * Env:
  *   PLUGIN_TGZ       path to the packed plugin tarball (required)
  *   DSH_CMD          dsh CLI invocation (default `dsh`; e.g.
- *                    `npx --yes --package @deepseek-ai/dsh@0.1.0-rc.6 dsh`)
+ *                    `npx --yes --package @deepseek-ai/dsh@0.2.0-rc.2 dsh`)
  *   SMOKE_DSH_HOME   profile root (default: a fresh temp dir; the ambient
  *                    DSH_HOME is deliberately NEVER used, so a developer's
  *                    real profile can't be touched by accident)
@@ -36,13 +50,18 @@ const explicitHome = process.env.SMOKE_DSH_HOME
 const DSH_HOME = explicitHome ?? mkdtempSync(join(tmpdir(), 'dsh-profile-smoke-'))
 const HOME_CREATED = !explicitHome
 const PORT = Number(process.env.PORT ?? 46999)
-const CLIENT_URL = `http://127.0.0.1:${PORT}/plugins/@dsh-external/dsh-plugin-tavily/client.js`
+const PACKAGE_NAME = '@dsh-external/dsh-plugin-tavily'
 
 const FAILURE_MARKERS = [
   /Failed to load plugins/i,
   /requires options\.(id|key)/,
   /unhandled|ECONNREFUSED/i,
+  /does not provide an export named/,
+  /missed the module table/,
+  /incompatible with dsh/i,
 ]
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function run(cmd, args, opts = {}) {
   // DSH_CMD may itself be a compound command (e.g. `npx --package … dsh`), so
@@ -66,10 +85,41 @@ function waitForPort(port, timeoutMs = 120_000) {
   })
 }
 
+/** Wait for the launch token `dsh web` prints in its listen URL. */
+async function waitForToken(readLog, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const match = /[?&]token=([A-Za-z0-9_-]+)/.exec(readLog())
+    if (match) return match[1]
+    await sleep(250)
+  }
+  throw new Error('dsh web never printed a launch token')
+}
+
+/**
+ * Exchange the launch token for the session cookie the rest of the server
+ * requires. The 303's `Location` is document-relative, so the token is
+ * deliberately NOT followed as a redirect: it must not leak into later URLs.
+ */
+async function authenticate(base, token) {
+  const res = await fetch(`${base}/?token=${token}`, { redirect: 'manual' })
+  assert.equal(res.status, 303, `token exchange must answer 303, got ${res.status}`)
+  const cookie = res.headers.get('set-cookie')
+  assert.ok(cookie, 'token exchange must set the session cookie')
+  return cookie.split(';')[0]
+}
+
 try {
   // 1. Install the plugin into a fresh web profile (initializes + pnpm add).
   const add = run(DSH_CMD, ['plugin', '--profile', 'web', 'add', PLUGIN_TGZ], { timeout: 180_000 })
   assert.equal(add.status, 0, `dsh plugin add failed:\n${add.stdout}\n${add.stderr}`)
+  // The compatibility gate reports an incompatible plugin but still installs
+  // it; the marker check below is what fails the run in that case.
+  assert.doesNotMatch(
+    `${add.stdout}${add.stderr}`,
+    /incompatible with dsh/i,
+    `dsh plugin add reported a peer-incompatibility:\n${add.stdout}\n${add.stderr}`,
+  )
 
   // 2. Boot `dsh web` headless and wait for the listen port.
   const server = spawn([DSH_CMD, 'web', '--no-open', '--port', String(PORT)].join(' '), {
@@ -81,15 +131,38 @@ try {
   server.stderr.on('data', (d) => { bootLog += d })
   const exit = new Promise((resolve) => server.once('exit', (code, sig) => resolve({ code, sig })))
   await waitForPort(PORT)
+  const token = await waitForToken(() => bootLog)
+  const base = `http://127.0.0.1:${PORT}`
+  const cookie = await authenticate(base, token)
 
-  // 3. Fetch the served client bundle: 200 + dual-field registration present.
-  const res = await fetch(CLIENT_URL)
-  assert.equal(res.status, 200, `client bundle HTTP ${res.status}`)
-  const bundle = await res.text()
-  assert.ok(bundle.includes('web-search-tavily'), 'served client bundle must contain the tavily card namespace')
-  for (const [field, constName] of [['key', 'CARD_KEY'], ['id', 'CARD_KEY'], ['order', 'CARD_ORDER']]) {
+  // 3. The document must reference this plugin's client bundle in its boot
+  //    graph, and the served combo must carry the card registration.
+  const html = await (await fetch(`${base}/`, { headers: { cookie } })).text()
+  assert.ok(html.length > 0, 'the shell document must not be empty')
+  const references = [...new Set(
+    [...html.matchAll(/["'`]([^"'`]*plugins\/\?\?[^"'`]*)["'`]/g)].map((match) => match[1]),
+  )].filter((ref) => ref.includes(`${PACKAGE_NAME}/client.js`))
+  assert.ok(
+    references.length > 0,
+    `the boot graph must reference ${PACKAGE_NAME}/client.js (the plugin was skipped or its client half is not declared)`,
+  )
+
+  let served = ''
+  for (const reference of references) {
+    // The document HTML-escapes the combo's `&rev=`, so the reference has to be
+    // unescaped before it is fetched as a URL.
+    const url = `${base}/${reference.replace(/&amp;/g, '&').replace(/^\/+/, '')}`
+    const res = await fetch(url, { headers: { cookie } })
+    if (res.status !== 200) continue
+    served += await res.text()
+  }
+  assert.ok(served.length > 0, `no combo carrying ${PACKAGE_NAME} could be fetched`)
+  assert.ok(served.includes('web-search-tavily'), 'served client bundle must contain the tavily card namespace')
+  assert.ok(served.includes('plugins.item'), 'served client bundle must register into the plugins.item slot')
+  assert.ok(served.includes('whileServed'), 'served client bundle must gate the page on configForms.whileServed')
+  for (const [field, constName] of [['id', 'CARD_ID'], ['order', 'CARD_ORDER']]) {
     assert.ok(
-      new RegExp(`\\b${field}: ${constName}`).test(bundle),
+      new RegExp(`\\b${field}: ${constName}`).test(served),
       `served client bundle must register with \`${field}\``,
     )
   }
@@ -108,16 +181,15 @@ try {
   const hits = FAILURE_MARKERS.filter((m) => m.test(bootLog))
   assert.deepEqual(hits, [], `boot log contains failure markers:\n${bootLog}`)
 
-  console.log(`profile-boot-smoke: ok — ${DSH_HOME} installed, dsh web served the dual-field client bundle (port ${PORT})`)
+  console.log(`profile-boot-smoke: ok — ${DSH_HOME} installed, dsh web served the plugins.item client bundle (port ${PORT})`)
 } finally {
   if (HOME_CREATED) rmSync(DSH_HOME, { recursive: true, force: true })
 }
 
 // dsh web may leave a descendant process holding the stdio pipes after the
-// server itself has exited; that would keep this script's event loop alive
-// and hang the CI step long past a passed smoke (observed on the 0.1.1-rc.2
-// leg: the ok line printed at 16:47:59, the job only ended when its 15-minute
-// timeout cancelled it). Exit explicitly so the runner sees a finished step.
-// Everything above the try/finally has already run; on an assertion throw the
-// finally still cleans up and the uncaught error exits with code 1 first.
+// server itself has exited; that would keep this script's event loop alive and
+// hang the CI step long past a passed smoke. Exit explicitly so the runner sees
+// a finished step. Everything above the try/finally has already run; on an
+// assertion throw the finally still cleans up and the uncaught error exits with
+// code 1 first.
 process.exit(0)

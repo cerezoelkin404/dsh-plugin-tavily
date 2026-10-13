@@ -11,14 +11,19 @@ import { defineConfig } from 'tsdown'
  * 2. Browser CJS `lib/client.js` — the Client half, fetched by the harness's
  *    client module loader at `/plugins/@dsh-external/dsh-plugin-tavily/client.js`.
  *    The banner wraps the bundle in `window.__ModuleLoader__.load({ id,
- *    factory })`; the loader's `require` answers the externals (the platform
- *    module table + the runtime store exemption), and everything else —
- *    this plugin's own card code — is inlined so the factory is self-contained.
+ *    factory })`; the loader's `require` answers only platform seed words,
+ *    and everything else — this plugin's own card code — is inlined so the
+ *    factory is self-contained.
  */
 
-// The module table the browser shell seeds (platform modules) plus the
-// runtime store exemption. `id` in the load banner must equal the entry name
-// (package name); the loader resolves `./client` from the package exports.
+// Specifiers the browser shell seeds into the module table. dsh 0.2.0-rc.2
+// seeds exactly react, react/jsx-runtime, react-dom, react-dom/client,
+// @deepseek-ai/cordis, @deepseek-ai/dsh-client-store,
+// @deepseek-ai/dsh-client-ui-slots, @deepseek-ai/dsh-client-ui-primitives and
+// @deepseek-ai/dsh-client-ui-dockkit — anything else required from the client
+// factory is a load-time "missed the module table" throw. `id` in the load
+// banner must equal the package name; the loader resolves `./client` from
+// exports.
 const PACKAGE_ID = '@dsh-external/dsh-plugin-tavily'
 
 const CLIENT_EXTERNALS = [
@@ -28,11 +33,7 @@ const CLIENT_EXTERNALS = [
   'react-dom/client',
   '@deepseek-ai/cordis',
   '@deepseek-ai/dsh-client-ui-slots',
-  '@deepseek-ai/dsh-client-web-react',
   '@deepseek-ai/dsh-client-ui-primitives',
-  '@deepseek-ai/dsh-client-ui-attachment',
-  '@deepseek-ai/dsh-client-schema-form',
-  '@deepseek-ai/dsh-client-runtime/client',
 ]
 
 export default defineConfig([

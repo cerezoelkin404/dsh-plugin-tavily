@@ -41,6 +41,9 @@ export const TAVILY_PROVIDER_ID = 'tavily'
 /** Stable id the Tavily Extract fetch provider registers under. */
 export const TAVILY_EXTRACT_PROVIDER_ID = 'tavily-extract'
 
+/** Fetch backends the card's fetch-engine switch can pick. */
+export type FetchEngine = 'tavily-extract' | 'http' | 'firecrawl'
+
 /** Stable id the optional Firecrawl fetch provider registers under. */
 export const FIRECRAWL_PROVIDER_ID = 'firecrawl'
 
@@ -160,6 +163,14 @@ export interface TavilySearchProviderOptions {
    * DeepSeek search instead.
    */
   resolveEnabled?: () => Promise<boolean>
+  /**
+   * Which fetch backend answers `web_fetch` while this provider is elected.
+   * `tavily-extract` (default) uses Tavily Extract; `http` delegates to the
+   * official HTTP retriever; `firecrawl` delegates to Firecrawl scrape.
+   * The elected `web.fetchProvider` stays `tavily-extract` so the seam is
+   * never ambiguous; switching takes effect live.
+   */
+  fetchEngine?: FetchEngine
   /** Credential reference named in diagnostics; defaults to `TAVILY_API_KEY`. */
   apiKeyEnv?: string
   /** Endpoint base; `/search` is appended. */
@@ -191,9 +202,9 @@ export interface TavilySearchProviderOptions {
   /** Include the favicon URL for each result. */
   includeFavicon?: boolean
   /** Only include these domains in results. */
-  includeDomains?: string[]
+  includeDomains?: readonly string[]
   /** Exclude these domains from results. */
-  excludeDomains?: string[]
+  excludeDomains?: readonly string[]
   /** Boost results from one country (general topic). */
   country?: string
   /** Default result count when a request carries no `maxResults`. */
@@ -237,6 +248,13 @@ export interface TavilySearchProviderOptions {
  * throws a clear error instead of silently degrading.
  */
 export type DelegateSearch = (request: WebSearchRequest, signal?: AbortSignal) => Promise<WebSearchResult | undefined>
+
+/**
+ * A registered fetch provider used when the card's fetch-engine switch is
+ * `http` or `firecrawl`. Returning `undefined` means that backend is missing;
+ * the caller then throws instead of silently degrading.
+ */
+export type DelegateFetch = (request: WebFetchRequest, signal?: AbortSignal) => Promise<WebFetchResult | undefined>
 
 /**
  * Map one Tavily result to a normalized source, or `undefined` when it carries no
@@ -986,9 +1004,14 @@ export class TavilyExtractProvider implements WebFetchProvider {
 
   /**
    * @param resolveOptions - thunk producing the shared Tavily option snapshot
-   *   (endpoint base, timeout, credential reference).
+   *   (endpoint base, timeout, credential reference, fetch-engine switch).
+   * @param fetchDelegate - thunk returning the official HTTP or Firecrawl fetch
+   *   used when the card's fetch-engine switch is not `tavily-extract`.
    */
-  constructor(private readonly resolveOptions: () => TavilySearchProviderOptions) {}
+  constructor(
+    private readonly resolveOptions: () => TavilySearchProviderOptions,
+    private readonly fetchDelegate?: (id: Exclude<FetchEngine, 'tavily-extract'>) => DelegateFetch,
+  ) {}
 
   available(): boolean {
     const options = this.resolveOptions()
@@ -1000,6 +1023,23 @@ export class TavilyExtractProvider implements WebFetchProvider {
   async fetch(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult> {
     const options = this.resolveOptions()
     const started = Date.now()
+    const engine = options.fetchEngine ?? 'tavily-extract'
+    if (engine === 'http' || engine === 'firecrawl') {
+      const delegate = this.fetchDelegate?.(engine)
+      if (delegate === undefined) {
+        throw new WebError(
+          `Tavily is switched to the ${engine} fetch provider, but no ${engine} fetch is available;`
+          + ' configure that provider or switch back to Tavily Extract',
+          'WEB_PROVIDER_ERROR',
+        )
+      }
+      const delegated = await delegate(request, signal)
+      if (delegated === undefined) {
+        throw new WebError(`${engine} fetch returned no result`, 'WEB_PROVIDER_ERROR')
+      }
+      debugLog(options, `extract ${request.url} -> ${engine} engine, ${Date.now() - started}ms`)
+      return delegated
+    }
     const apiKey = await resolveRequestApiKey(options, signal)
     const { signal: requestSignal, timeoutSignal } = makeRequestSignal(signal, options.timeout)
 
@@ -1088,10 +1128,11 @@ interface FirecrawlScrapeResponse {
  * A `WebFetchProvider` backed by Firecrawl's `POST /scrape` endpoint — an
  * optional alternative to {@link TavilyExtractProvider} for pages Tavily
  * extracts poorly. It registers under a distinct fetch-provider id
- * (`firecrawl`) and stays inert until selected via
- * `fetchProvider: firecrawl` (or `DSH_WEB_FETCH_PROVIDER=firecrawl`) with its
- * own credential (default reference `FIRECRAWL_API_KEY`). Search always stays
- * on Tavily; Firecrawl only ever answers URL retrieval.
+ * (`firecrawl`). The card's fetch-engine switch delegates here while
+ * `tavily-extract` stays elected; yaml `fetchProvider: firecrawl` (or
+ * `DSH_WEB_FETCH_PROVIDER=firecrawl`) still selects it directly. Own
+ * credential (default reference `FIRECRAWL_API_KEY`). Search always stays on
+ * Tavily; Firecrawl only ever answers URL retrieval.
  */
 export class FirecrawlFetchProvider implements WebFetchProvider {
   readonly id = FIRECRAWL_PROVIDER_ID

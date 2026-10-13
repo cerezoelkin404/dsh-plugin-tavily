@@ -4,28 +4,29 @@
 
 基于 [Tavily](https://tavily.com) 的 **web 搜索提供方插件**，用于 [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness)。定位是**面向进阶用户的专业版 Tavily 搜索插件**：完整暴露 Tavily 请求参数，支持 WebUI 可视化调参与配置文件双模式。
 
-它把 `tavily` 搜索提供方注册进 harness 的 `ctx.web` seam，让内置的 `web_search` 工具通过 Tavily 联网搜索；同时提供一张 **设置卡片**（`设置 → 插件 → 网页搜索`），在图形界面里粘贴 API Key、调节高级参数并测试连接。一次安装，两个半部。
+它把 `tavily` 搜索提供方注册进 harness 的 `ctx.web` seam，让内置的 `web_search` 工具通过 Tavily 联网搜索；同时提供一张 **设置卡片**（`设置 → 插件` 中的 **网页搜索（Tavily）**），在图形界面里粘贴 API Key、调节高级参数并测试连接。一次安装，两个半部。
 
 ## 功能
 
-- **即装即用（无需手动配提供方）**：安装本插件即通过其 `cordis.patch.yml` **自动把 `web_search` 提供方选为 Tavily**。卡片里粘一个 Key 就能搜，无需改 yaml 或设 `DSH_WEB_SEARCH_PROVIDER`。
+- **即装即用（无需手动配提供方）**：安装本插件即通过其 `cordis.patch.yml` **自动把 `web_search` 选为 Tavily、把 `web_fetch` 选为 Tavily Extract**。卡片里粘一个 Key 就能搜，无需改 yaml 或设 `DSH_WEB_SEARCH_PROVIDER` / `DSH_WEB_FETCH_PROVIDER`。
 - **Tavily/DeepSeek 引擎开关**：GUI 开关让 `web_search` 由 Tavily（默认；无 Key 走 keyless）应答，或回退到**官方 DeepSeek**——无需卸载。这是真正切换提供方的开关，不是改配置。
+- **Tavily/HTTP/Firecrawl 抓取开关**：GUI 开关让 `web_fetch` 由 **Tavily Extract**（默认）、**官方 HTTP** 或 **Firecrawl**（独立 Key，默认引用 `FIRECRAWL_API_KEY`）应答——无需改 yaml。插件仍选举为 `web.fetchProvider: tavily-extract`，seam 不会再报歧义。
 - **服务端连通探针**：`POST /api/tavily-probe` 让卡片能测试**已保存的 Key**（浏览器读不回已存密钥），无 Key 时走 keyless。
 - **状态指示器**：`GET /api/tavily-status` 用**已保存的 Key** 读取 Tavily `GET /usage`（不消耗搜索额度），卡片常驻显示 ✅ 正常 / ⚠️ 额度不足 / ✗ API 错误（或「未配置 Key」）徽标，由宿主机刷新、无需重新输入密钥。
 - **GUI 完整专业参数**：API Key、API Base URL、`maxResults`、`searchDepth`（basic/advanced/fast/ultra-fast）、`topic`、`includeAnswer`、`includeRawContent`、`timeout`、`days`、`chunksPerSource`、`timeRange`、`startDate`/`endDate`、`includeImages`、`includeDomains`/`excludeDomains`、`country` 全部可在卡片编辑；高级参数收进默认折叠的 `<details>` 面板，普通用户不会被大量选项吓到。
-- **参数预设模板**：一键暂存一组高级参数——**深度研究**（advanced 深度、更多结果、返回原始内容）、**快速摘要**（basic 深度、少量结果、详细摘要）、**新闻实时**（news 主题、day 时间窗），点「保存」生效；被配置文件覆盖的字段自动跳过。
-- **配置文件优先**：`cordis.patch.yml` > WebUI > 代码默认值。yaml 显式设置的字段在卡片上置灰并显示「该参数已被配置文件覆盖」，WebUI 无法覆盖。
+- **参数预设模板**：一键暂存一组高级参数——**深度研究**（advanced 深度、更多结果、返回原始内容）、**快速摘要**（basic 深度、少量结果、详细摘要）、**新闻实时**（news 主题、day 时间窗），点「保存」生效。
+- **分层配置**：设置文档（WebUI）> profile 的 `cordis.patch.yml` 组合项 > schema 默认值。卡片始终显示**生效值**，并为自己保存过的字段打上「已覆盖」标记；清空某字段即回退到组合值或默认值，因此开发者钉住的 yaml 项是兜底而不是锁。
 - **API 连通测试**：基础设置区提供独立「测试API连接」按钮，直接用当前填写的 key/baseUrl 发起轻量搜索并展示成功/报错信息，报错已**分类**（Key 无效 / 余额不足 / 限流 / 服务宕机 / 超时 / 网络）并给出对应解决文案。已保存的密钥因安全设计无法被浏览器读回，测试已配置密钥时需要重新输入一次（不会重复保存）。
 - **用量与成本面板**：卡片实时显示当前设置的每次搜索积分/token 预估，并提供「检查用量」按钮读取 Tavily `GET /usage`（剩余额度、搜索用量、套餐）。提供方另有宿主侧 `usage()` 方法可在已存密钥可用时读取同一数据。
-- **页面抓取**：基于 Tavily Extract 的 fetch 提供方（`tavily-extract`）从 URL 读取整页内容并返回干净的 text/html —— 选择一次后，URL 检索即由 Tavily 应答。
-- **可选 Firecrawl 抓取**：另一个 fetch 提供方（`firecrawl`）通过 Firecrawl `POST /scrape`（markdown、正文为主）抓取页面，适合 Tavily 提取质量差的页面。它有独立 id 与独立凭据（默认引用 `FIRECRAWL_API_KEY`）；搜索始终走 Tavily，Firecrawl 只负责 URL 检索。未选择时保持惰性。
+- **页面抓取**：基于 Tavily Extract 的 fetch 提供方（`tavily-extract`）从 URL 读取整页内容并返回干净的 text/html。安装时即选举为 `web.fetchProvider`，无需再改 yaml，`web_fetch` 即由 Tavily 应答。
+- **可选 Firecrawl 抓取**：另一个 fetch 提供方（`firecrawl`）通过 Firecrawl `POST /scrape`（markdown、正文为主）抓取页面，适合 Tavily 提取质量差的页面。卡片的抓取引擎开关可选它，也可在 yaml 里选。它有独立 id 与独立凭据（默认引用 `FIRECRAWL_API_KEY`）；搜索始终走 Tavily，Firecrawl 只负责 URL 检索。
 - **持久化结果缓存**：`cacheFile` 把 TTL/LRU 搜索缓存持久化到 JSON 文件（重启不丢；支持 `~/`，相对路径按工作目录解析）。防抖、尽力而为——磁盘故障绝不阻断搜索。默认关闭。
 - **限流重试与缓存**：收到 429 后按 `retry-after` 做有界退避重试；可选 TTL 缓存让相同查询直接命中以节省额度——缓存带 **LRU 上限**（默认 200 条），且默认对**时效敏感查询**（news/finance 主题或任意时间窗口）完全跳过，「现在」类问题绝不命中陈旧快照。
 - **精简调试日志**：可选 `debug` 开关，每次搜索/抓取输出一行可读日志（查询节选、深度、积分、缓存状态、耗时、分类错误）——绝不记录密钥或原始响应体。
 - **多密钥轮换 & 故障转移**：`apiKeyRefs` 列出额外凭据引用（只存引用名，密钥仍在凭据库/环境变量中），与字面量 `apiKey`、`apiKeyEnv` 组成轮换环。搜索在 Key 级故障（429 / Key 无效 / 余额不足）时自动切到环中下一把 Key；连续失败 3 次的 Key 进入 60 秒冷却，保证健康 Key 接管。
 - **脚注式引用（证据溯源）**：`citeFormat: footnote` 在生成摘要后追加编号来源块（`Sources:\n[1] 标题 — url…`），模型可按编号引用来源；`plain`（默认）仅返回摘要原文。
 - **自动兜底引擎**：`fallbackEngine: deepseek` 在 Tavily 出现服务侧故障（超时 / 网络 / 5xx）时改由官方 DeepSeek 搜索应答；Key 级故障（429/401）不触发兜底——那是凭据问题，不是宕机。
-- **凭据优先的密钥解析**：每次搜索按 字面量 `apiKey` → 凭据服务（`apiKeyEnv`）→ `process.env[apiKeyEnv]` 的顺序解析。
+- **凭据优先的密钥解析**：每次搜索按 字面量 `apiKey` → 凭据服务（`apiKeyEnv`）→ 启动环境（`launchEnvironmentOf(ctx)`，覆盖进程环境与项目/用户 `.env` 层）的顺序解析。
 
 ## 安装
 
@@ -39,13 +40,13 @@ dsh plugin --profile web add "github:1624318455/dsh-plugin-tavily#main"
 dsh plugin --profile web add "file:/绝对路径/dsh-plugin-tavily"
 ```
 
-插件的 `cordis.patch.yml` 会把 `web.config.searchProvider` 设为 `tavily`，即**自动选 Tavily 为提供方**（无需手动改配置）。
+插件的 `cordis.patch.yml` 会把 `web.config.searchProvider` 设为 `tavily`、把 `web.config.fetchProvider` 设为 `tavily-extract`，即**自动选 Tavily 搜索 + Extract 抓取**（无需手动改配置）。
 
 ## 启用
 
-1. **安装并重启 dsh**。插件已替你设置 `web.config.searchProvider: tavily`，无需手动选择提供方。
+1. **安装并重启 dsh**。插件已替你设置 `web.config.searchProvider: tavily` 和 `web.config.fetchProvider: tavily-extract`，无需手动选择搜索/抓取提供方。
 
-2. **设置 Tavily API key**（可选）。打开 `设置 → 插件 → 网页搜索`，展开 **网页搜索（Tavily）** 卡片，把密钥粘贴进 **API Key** 输入框。没有 Key 时 Tavily 走 **keyless**（免费、限流），有 Key 走账号档。在 **网页搜索引擎** 开关里选 `Tavily`（默认）或 `官方 DeepSeek`。
+2. **设置 Tavily API key**（可选）。打开 `设置 → 插件`，在官方插件列表中找到 **网页搜索（Tavily）** 卡片并展开，把密钥粘贴进 **API Key** 输入框。没有 Key 时 Tavily 走 **keyless**（免费、限流），有 Key 走账号档。在 **网页搜索引擎** 开关里选 `Tavily`（默认）或 `官方 DeepSeek`；在 **网页抓取引擎** 开关里选 `Tavily Extract`（默认）、`官方 HTTP` 或 `Firecrawl`。
 
 3. 照常使用 `web_search`。面向模型的工具不变，只是后端换成 Tavily（或你切到的 DeepSeek）。
 
@@ -56,23 +57,15 @@ dsh plugin --profile web add "file:/绝对路径/dsh-plugin-tavily"
 - id: web
   config:
     searchProvider: tavily
+    fetchProvider: tavily-extract
 ```
 
-### 启用抓取（Extract）提供方（可选）
+### 抓取（Extract）提供方
 
-插件同时注册一个基于 Tavily Extract 的 **fetch** 提供方（`tavily-extract`），用于从 URL 读取整页内容。默认不启用，需像搜索提供方一样选择：
+插件同时注册一个基于 Tavily Extract 的 **fetch** 提供方（`tavily-extract`），安装时即选举（`fetchProvider: tavily-extract`）。不选举时三个 fetch 提供方（`http`、`tavily-extract`、`firecrawl`）都会显示为可用，`web_fetch` 会抛 `WEB_PROVIDER_AMBIGUOUS`。必须覆盖时再用环境变量：
 
 ```sh
 export DSH_WEB_FETCH_PROVIDER=tavily-extract
-```
-
-或在 `cordis.patch.yml` 中：
-
-```yaml
-- id: web
-  config:
-    searchProvider: tavily
-    fetchProvider: tavily-extract
 ```
 
 如需改用可选的 **Firecrawl** 页面抓取（需要自己的 Key，默认凭据引用 `FIRECRAWL_API_KEY`）：
@@ -81,7 +74,7 @@ export DSH_WEB_FETCH_PROVIDER=tavily-extract
 export DSH_WEB_FETCH_PROVIDER=firecrawl
 ```
 
-或把上面同一行的 `fetchProvider` 改为 `firecrawl`。未配置 Firecrawl Key 时，抓取会报 `WEB_PROVIDER_CREDENTIAL_MISSING`，其余时间保持惰性。
+或在 `cordis.patch.yml` 的 `web` 行把 `fetchProvider` 改为 `firecrawl`。未配置 Firecrawl Key 时，抓取会报 `WEB_PROVIDER_CREDENTIAL_MISSING`，其余时间保持惰性。
 
 
 
@@ -89,8 +82,8 @@ export DSH_WEB_FETCH_PROVIDER=firecrawl
 
 `web_search` 工具的输出 schema 与提供方无关 —— 模型看不到提供方名称，且 API key 刻意存放在环境变量之外，所以"查环境变量"是错误探测方式。要确认当前后端：
 
-- **提供方选择** —— `~/.dsh/profiles/web/cordis.patch.yml` 中有 `web` 行且 `searchProvider: tavily`。
-- **插件已加载** —— `~/.dsh/settings.yaml` 含 `web-search-tavily` 配置节（只有插件的 `installSettingsSection` 会写入它）。
+- **提供方选择** —— 插件包内 `cordis.patch.yml` 的 `web` 行含 `searchProvider: tavily` 和 `fetchProvider: tavily-extract`（profile 级 patch 可以仍是 `[]`）。
+- **插件已加载** —— profile 的设置文档（`~/.dsh/profiles/web/settings.yaml`）含 `web-search-tavily` 配置节（只有本插件会注册该 settings namespace）。
 - **凭据在位** —— `TAVILY_API_KEY` 存在于凭据存储（`~/.dsh/.credentials.yaml`），不在环境变量中。
 - **结果特征** —— Tavily 结果在 `content` 中携带生成式 answer 摘要；内置 DeepSeek provider 不产生该字段。
 
@@ -104,14 +97,14 @@ export DSH_WEB_FETCH_PROVIDER=firecrawl
 
 ## 🖥️ 图形界面使用（推荐普通用户）
 
-打开 `设置 → 插件 → 网页搜索`，展开 **网页搜索（Tavily）** 卡片。
+打开 `设置 → 插件`，在官方插件列表中找到 **网页搜索（Tavily）** 卡片并展开。
 
 - **基础设置（默认展开）**：
   - **状态指示器** —— 常驻徽标（✅ 正常 / ⚠️ 额度不足 / ✗ API 错误 / 未配置 Key），由宿主机用**已保存的 Key** 检查（`GET /api/tavily-status` 读取 `GET /usage`，不消耗搜索额度）；「刷新」按钮强制重查（自动检查限每分钟一次）。
   - **网页搜索引擎** —— `Tavily`（默认；无 Key 走 keyless）或 `官方 DeepSeek`。这是真正的提供方开关；插件已被自动选为提供方。
   - **API Key** —— 粘贴你的 Tavily 密钥。密钥经凭据服务写入，绝不进入设置文件。
   - **API Base URL** —— 留空使用 `https://api.tavily.com`；可填代理/自定义接口地址。
-  - **参数预设** —— 一键应用「深度研究 / 快速摘要 / 新闻实时」：多个高级字段被同时暂存（被配置文件覆盖的字段跳过），点「保存」生效。
+  - **参数预设** —— 一键应用「深度研究 / 快速摘要 / 新闻实时」：多个高级字段被同时暂存，点「保存」生效。
   - **测试API连接** —— 验证当前输入的 key/baseUrl；失败会分类提示（Key 无效 / 余额不足 / 限流 / 服务宕机 / 超时 / 网络）并附解决建议。测试会消耗一次 Tavily 搜索额度。如果已配置密钥但输入框为空，会提示重新输入一次（浏览器无法读取已保存的密钥）。
   - **预估成本** —— 实时显示当前深度/结果数/片段数对应的预估积分与大致 token 量。
   - **检查用量** —— 用当前输入的 key 读取 Tavily `GET /usage`，展示剩余额度、搜索用量与套餐；已保存的密钥与测试一样需重新输入一次。
@@ -139,7 +132,7 @@ export DSH_WEB_FETCH_PROVIDER=firecrawl
 
 每个控件都有简短注释和默认值 placeholder。修改后点 **保存** 即时生效，无需重启服务。
 
-> 如果某个字段显示「该参数已被配置文件覆盖，请修改 yaml」，说明它被 `cordis.patch.yml` 钉住，WebUI 故意不允许覆盖。
+> 卡片显示的是**生效值**：WebUI 保存值 > `cordis.patch.yml` 组合项 > schema 默认值。字段旁出现「已覆盖」徽标表示 WebUI 保存层里有它；点「恢复默认」即清空该层，回退到组合项或默认值。所以 yaml 里钉的值是兜底，而不是禁止覆盖。
 
 ## ⚙️ 配置文件进阶用法（面向开发者）
 
@@ -165,12 +158,14 @@ export DSH_WEB_FETCH_PROVIDER=firecrawl
 ### 优先级
 
 ```
-cordis.patch.yml 配置  >  WebUI 面板保存值  >  代码内置默认值
+WebUI 面板保存值  >  cordis.patch.yml 配置  >  schema 默认值
 ```
 
-- yaml `config` 中出现的字段，卡片对应控件会置灰并显示配置覆盖提示。
-- yaml 未设置的字段，使用 WebUI 保存的值。
-- 两者都没有时，使用代码内置默认值。
+- WebUI 保存过的字段，用保存值（卡片上显示「已覆盖」）。
+- 未在 WebUI 保存过的字段，用 yaml `config` 里的值。
+- 两者都没有时，用 schema 默认值（卡片上直接显示该默认值）。
+
+这一层序由 dsh 的设置层决定：它按「用户层 > 组合层 > 默认值」解析后，把结果通过 `Volatile` 引用交给插件；插件每次操作都重新读取引用，所以卡片保存后立即对下一次搜索生效，无需重启。
 
 ### 配置键一览
 
@@ -211,28 +206,13 @@ cordis.patch.yml 配置  >  WebUI 面板保存值  >  代码内置默认值
 | `country` | （未设） | 偏向某一国家（general 主题） | ✓ |
 | `numResults` | `5` | **已废弃**：`maxResults` 的旧别名 | 否（请用 `maxResults`） |
 
-`apiKeyEnv` 保持「仅配置」：它属于高级接线细节。GUI 保存的值落在 `~/.dsh/settings.yaml` 的 `web-search-tavily` 段。设置改动即时生效 —— 提供方每次操作都会重读配置段，无需重启或重新注册。
+`apiKeyEnv` 只在卡片上可改：它属于高级接线细节。卡片保存的值落在当前 profile 的设置文档（`~/.dsh/profiles/web/settings.yaml`，段名 `web-search-tavily`）。设置改动即时生效 —— 提供方每次操作都通过 `Volatile` 引用重读每个字段，无需重启或重新注册。
 
-## 平台说明（Web GUI 卡片可见性）
+从卡片保存的密钥不会进入设置文档：它经凭据域写入，以配置段里写的引用名为地址。
 
-Web GUI 只有在 apiproxy 白名单（`@deepseek-ai/dsh-host-apiproxy` 的 `WEB_SETTINGS_NAMESPACES`）内的设置段才会下发给浏览器。截至 `0.1.0-rc.6`，该列表为硬编码，且"让插件自行暴露其配置"的机制尚未落地，因此第三方插件的卡片即使宿主侧已注册也会被过滤。要让 **网页搜索（Tavily）** 卡片渲染出来，请在已安装副本的白名单数组中加入该命名空间并重启 dsh：
+## 卡片如何进入 GUI
 
-```js
-// ~/.dsh/profiles/node_modules/@deepseek-ai/dsh-host-apiproxy/lib/index.js
-// 在 WEB_SETTINGS_NAMESPACES 数组中加入：
-"web-search-deepseek",
-"web-search-tavily",   // ← 添加这一行
-```
-
-提供方及全部功能无需此补丁即可工作，只是 GUI 卡片被隐藏。`pnpm install --force` 与 harness 升级都会覆盖此补丁，重装依赖后需重新应用。
-
-**用内置脚本应用补丁**（幂等；`--check` 只检测不写入）：
-
-```sh
-node scripts/patch-apiproxy.mjs --check            # 仅报告是否需要补丁
-node scripts/patch-apiproxy.mjs                    # 修补所有已安装 profile
-node scripts/patch-apiproxy.mjs --profile web      # 只修补指定 profile
-```
+dsh `0.2.0-rc.2` 会根据插件导出的 `Config` schema 与其 Loader 条目 id（`web-search-tavily`）自动派生设置表单，再经设置 describe 镜像下发给浏览器 —— 没有需要打补丁的宿主侧白名单，插件也不必再自己注册 `ctx.settings` 段。卡片是本包同一次安装的浏览器半边，自行注册进「插件」页的 `plugins.item` 插槽，并以「宿主确实在服务该命名空间」为门禁（`configForms.whileServed`）；因此未加载本插件宿主半边的部署不会留下任何痕迹。
 
 > **已保存密钥的服务端测试**：本插件注册了宿主侧探针 `POST /api/tavily-probe`，可在服务端用已存 Key 测试 Tavily 连通性（无 Key 走 keyless）；`TavilySearchProvider.connectivityTest()` / `probe()` / `usage()` / `status()` 也提供了编程用的服务端路径，`GET /api/tavily-status` 为卡片状态指示器供数。浏览器侧因安全设计读不回已存密钥，故「测试API连接」按钮仍要求已配置密钥时重输一次。
 
@@ -247,7 +227,6 @@ Tavily 的扁平 `results[]` 映射为规范化的 `WebSearchSource`：`url` ←
 - ✅ **用量/成本面板** —— 卡片展示 `GET /usage` + 实时积分/token 预估（已实现）。
 - ✅ **429 重试 + 短时缓存** —— `retry-after` 感知退避 + 可选 TTL 缓存（已实现）。
 - ✅ **Extract 提取能力** —— 已在现有 fetch seam 上注册基于 Tavily Extract 的 `WebFetchProvider`（已实现）。
-- ✅ **apiproxy 白名单摩擦** —— 提供幂等的 `scripts/patch-apiproxy.mjs`（已实现）。
 - ✅ **状态指示器** —— `GET /api/tavily-status`（已存密钥，不消耗搜索额度）+ 卡片徽标与刷新（已实现）。
 - ✅ **错误分类** —— 连通/用量失败分类为 Key 无效 / 余额不足 / 限流 / 服务宕机 / 超时 / 网络，并附分场景 UI 文案（已实现）。
 - ✅ **缓存加固** —— LRU 上限（`cacheMaxEntries`）+ 时效性查询绕行（`cacheBypassFresh`）（已实现）。
@@ -267,19 +246,20 @@ Tavily 的扁平 `results[]` 映射为规范化的 `WebSearchSource`：`url` ←
 pnpm install
 pnpm run build          # tsdown → lib/index.mjs（宿主端）+ lib/client.cjs（浏览器端，均提交入库）
 pnpm run typecheck      # tsc --noEmit
-pnpm run test:contract  # slot 契约漂移守卫（不需联网）
-node tests/decode-check.mjs   # schema 往返校验（不需联网）
+pnpm run test:contract  # 针对真实 SlotCore 的插槽契约守卫（不需联网）
+pnpm run test:compat    # 宿主/客户端产物固定 + schema 往返校验（不需联网）
 pnpm test               # 真实 API 冒烟：需要 TAVILY_API_KEY
 node tests/profile-boot-smoke.mjs   # 安装→服务连通冒烟：需要 PLUGIN_TGZ
 node tests/browser-e2e.mjs          # 真实浏览器加载结果门禁：需要 PLUGIN_TGZ + Chromium
 ```
 
-**浏览器 E2E**（`tests/browser-e2e.mjs`）是复现 issue #1 场景的那一层：它能启动真实 `dsh web`、在真实浏览器里走完首启向导，并断言插件加载正常——"Failed to load plugins / list slot requires options.id" 横幅正是它要拦截的确切症状（已在真 rc.6 上双向验证：坏掉的 key-only 注册原样复现、修复后的双字段注册干净通过）。CI 的 `browser-e2e` 矩阵使用它；重载开发机上可能偶发的无头 Chrome 冻结，由阶段级时间预算、300s 看门狗与 CI 内的一次重试兜底。
-```
+**profile 启动冒烟**（`tests/profile-boot-smoke.mjs`）是拦截「peer 不兼容被跳过」的那一层：它把打包好的 tarball 装进全新 profile、启动 `dsh web`、用 CLI 打印的启动令牌完成鉴权，然后断言壳的启动图里确实引用了本插件的客户端 bundle，且其中带着 `plugins.item` 注册。被兼容性门禁跳过的插件根本不会出现在这张图里。
 
-`settings.plugin.item` 插槽契约在不同 DSH 发布版之间发生过漂移——`0.1.0-rc.6` 声明为 **list** 插槽（注册要求 `id`），而 `0.1.1-rc.x` 声明为 **keyed**（注册要求 `key`）。卡片注册**同时携带** `key` 与 `id`（外加 list 侧 `order`），因此同一份注册可被所有已发布运行时接受。`pnpm run test:contract` 会解析产物 `lib/client.cjs`，把其中的注册形状喂给真实 `SlotCore` 在两种声明形态下验证；CI 矩阵（`.github/workflows/ci.yml`）还会针对已发布的 `dsh-client-ui-slots` 核心（`0.1.0-rc.6` / `0.1.0-rc.8` / `0.1.1-rc.2`）重跑，并按发布版（`0.1.0-rc.6` / `0.1.1-rc.2`）各启动一次真实 dsh profile 验证实际服务的 bundle。
+**浏览器 E2E**（`tests/browser-e2e.mjs`）在真实浏览器里走同一条安装路径，断言**加载结果**——页面文本、控制台与页面错误中都不出现 "Failed to load plugins" 横幅。CI 的 `browser-e2e` 矩阵使用它；重载开发机上可能偶发的无头 Chrome 冻结，由阶段级时间预算、300s 看门狗与 CI 内的一次重试兜底。
 
-**发布完全自动化且经 CI 门禁**：改 `package.json` 版本号并推送到 `main`，`Release` 工作流（`.github/workflows/release.yml`）会先等待该提交的 CI 全绿，随后自动打 `v<版本>` tag 并发布 GitHub Release（自动生成变更记录 + 打包好的 tarball 附件）。节奏由 SemVer 决定：**patch** 修 bug（尤其是被 issue 锚定的修复——有人在等，如本次 settings.plugin.item 修复的 v0.6.1）、**minor** 一批功能落地、**major** 破坏性变更。`#main` 安装路径本来就会拿到每个合入的提交；tag 是"推荐版本"的不可变快照。
+卡片注册进「插件」页的 `plugins.item` **list** 插槽（由 `@deepseek-ai/dsh-client-ui-plugin-manager` 声明），该插槽要求 `options.id`。`pnpm run test:contract` 会解析产物 `lib/client.cjs`，把其中的注册形状喂给真实 `SlotCore`，既固定被接受的形状，也固定「缺 `id` 时报错」这一失败模式。CI 矩阵（`.github/workflows/ci.yml`）还会针对已发布的 `dsh-client-ui-slots` 核心重跑，并启动一次真实 `0.2.0-rc.2` profile 验证实际服务的 bundle。
+
+**发布完全自动化且经 CI 门禁**：改 `package.json` 版本号并推送到 `main`，`Release` 工作流（`.github/workflows/release.yml`）会先等待该提交的 CI 全绿，随后自动打 `v<版本>` tag 并发布 GitHub Release（自动生成变更记录 + 打包好的 tarball 附件）。节奏由 SemVer 决定：**patch** 修 bug（尤其是被 issue 锚定的修复——有人在等）、**minor** 一批功能落地、**major** 破坏性变更。`#main` 安装路径本来就会拿到每个合入的提交；tag 是"推荐版本"的不可变快照。
 
 `lib/` 提交入库，插件安装时无需构建步骤（无 `prepare` 脚本，不需要 pnpm 构建脚本白名单）。`@deepseek-ai/*` 的 seam 与框架包**外部化** —— 由 harness 在运行时提供，声明为 `peerDependencies`。浏览器 bundle（`lib/client.cjs`）是 CJS 模块加载器工厂：只 `require()` 客户端模块表中的平台包，插件自身卡片代码内联其中，安装时无需额外解析。`@deepseek-ai/dsh-base` 只是 devDependency，供冒烟测试解析 harness 运行时闭包。
 

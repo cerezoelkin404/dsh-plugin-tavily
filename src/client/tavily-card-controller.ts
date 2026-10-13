@@ -23,8 +23,8 @@
  * covers everything the card shows.
  */
 
-import type { IApiClient } from '@deepseek-ai/dsh-client-connection/client'
-import type { SettingsScope, SettingsScopeSnapshot, SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { SnapshotStore } from './snapshot-store.ts'
 import {
   booleanField, CardForm, listField, numberField, selectField, textField, valueSelectField,
   type CardActions, type CardFieldState, type CardShell,
@@ -44,6 +44,59 @@ const DEFAULT_BASE_URL = 'https://api.tavily.com'
 
 /** Form field the credential control stages under. */
 const API_KEY_FIELD = 'apiKey'
+
+/**
+ * Host duck type for the credential write path. The card reaches the
+ * credentials domain through the `remote.credentials` namespace (positional
+ * args, RemoteResult) it declares in its fiber `inject`; it must not import the
+ * remotes package as a value.
+ */
+export interface CredentialContext {
+  remote?: {
+    $on?: (event: string, listener: (ref: string) => void) => () => void
+    credentials?: {
+      describe?: (refs: string[]) => Promise<unknown>
+      set?: (ref: string, value: string) => Promise<unknown>
+    }
+  }
+  get: (name: string) => unknown
+}
+
+function isCredentialsApi(value: unknown): value is {
+  describe: (refs: string[]) => Promise<unknown>
+  set: (ref: string, value: string) => Promise<unknown>
+} {
+  if (value === null || typeof value !== 'object') return false
+  const creds = value as { describe?: unknown; set?: unknown }
+  return typeof creds.describe === 'function' && typeof creds.set === 'function'
+}
+
+/** `ctx.remote.credentials`, when this fiber can see the namespace. */
+function remoteCredentials(ctx: CredentialContext): {
+  describe: (refs: string[]) => Promise<unknown>
+  set: (ref: string, value: string) => Promise<unknown>
+} | undefined {
+  if (isCredentialsApi(ctx.remote?.credentials)) return ctx.remote.credentials
+  try {
+    const viaGet = ctx.get('remote.credentials')
+    if (isCredentialsApi(viaGet)) return viaGet
+  } catch {
+    // service is not on this fiber
+  }
+  return undefined
+}
+
+/**
+ * Read configured/writable out of the describe answer:
+ * `{ ok, value: { [ref]: CredentialInfo } }`.
+ */
+function credentialView(response: unknown, ref: string): { configured: boolean; writable: boolean } | undefined {
+  if (response === null || typeof response !== 'object') return undefined
+  const row = response as Record<string, unknown>
+  if (row.ok !== true || row.value === null || typeof row.value !== 'object') return undefined
+  const view = (row.value as Record<string, { configured?: boolean; writable?: boolean } | undefined>)[ref]
+  return { configured: view?.configured === true, writable: view?.writable ?? true }
+}
 
 /** The search-provider fields this card edits. */
 export interface TavilySettings {
@@ -92,6 +145,8 @@ export interface TavilySettings {
   /** Search composition mode used by the Tavily provider. */
   /** Which engine answers web_search: 'tavily' (default) or 'deepseek'. */
   engine?: 'tavily' | 'deepseek'
+  /** Which engine answers web_fetch: 'tavily-extract' (default), 'http', or 'firecrawl'. */
+  fetchEngine?: 'tavily-extract' | 'http' | 'firecrawl'
   /** Formatted answer/source layout: 'plain' (default) or 'footnote' (numbered citations). */
   citeFormat?: 'plain' | 'footnote'
   /** On a Tavily-side failure, answer via DeepSeek: 'none' (default) or 'deepseek'. */
@@ -280,6 +335,8 @@ export interface TavilyCardState extends CardShell {
   timeout: CardFieldState
   /** Engine switch (Tavily vs official DeepSeek). */
   engine: CardFieldState
+  /** Fetch-engine switch (Tavily Extract vs official HTTP vs Firecrawl). */
+  fetchEngine: CardFieldState
   /** Answer/source layout: plain answer or numbered footnote citations. */
   citeFormat: CardFieldState
   /** Automatic fallback engine on Tavily-side failures. */
@@ -320,6 +377,7 @@ export interface TavilyCardFace extends CardActions {
 export class TavilyCardController {
   private readonly form: CardForm<TavilySettings>
   private readonly store: SnapshotStore<TavilyCardState>
+  private readonly unsubscribeScope: () => void
   private credential: CredentialState = { ref: '', configured: false, writable: true }
   private apiTest: TavilyApiTestState = { status: 'idle', detail: '' }
   private usage: TavilyUsageState = { status: 'idle', detail: '' }
@@ -328,12 +386,14 @@ export class TavilyCardController {
   private statusInFlight = false
 
   /**
-   * @param scope - the bound settings scope for the `web-search-tavily` namespace.
-   * @param api - wire face used for the credential the section references.
+   * @param scope - the shared configuration form for the `web-search-tavily`
+   *   namespace, obtained from `ctx.configForms.get(TAVILY_NS)`.
+   * @param ctx - the card plugin's context; credentials are reached through the
+   *   `remote.credentials` namespace it declares in its fiber `inject`.
    */
   constructor(
-    private readonly scope: SettingsScope<TavilySettings>,
-    private readonly api: Pick<IApiClient, 'credentials'>,
+    private readonly scope: ConfigForm<TavilySettings>,
+    private readonly ctx: CredentialContext,
   ) {
     this.form = new CardForm(
       scope,
@@ -362,14 +422,21 @@ export class TavilyCardController {
         booleanField('cacheBypassFresh', true),
         booleanField('debug', false),
         selectField('engine', ['tavily', 'deepseek']),
+        selectField('fetchEngine', ['tavily-extract', 'http', 'firecrawl']),
         selectField('citeFormat', ['plain', 'footnote']),
         selectField('fallbackEngine', ['none', 'deepseek']),
       ],
       [{ field: API_KEY_FIELD, write: text => this.writeKey(text) }],
     )
     this.store = this.form.bind(() => this.projection())
-    scope.subscribe(() => { void this.readCredential() })
+    this.unsubscribeScope = scope.subscribe(() => { void this.readCredential() })
     void this.readCredential().then(() => { void this.refreshStatus() })
+  }
+
+  /** Release the scope subscription and the staged form behind the card. */
+  dispose(): void {
+    this.unsubscribeScope()
+    this.form.dispose()
   }
 
   private projection(): TavilyCardState {
@@ -399,6 +466,7 @@ export class TavilyCardController {
       debug: this.form.field('debug'),
       timeout: this.form.field('timeout'),
       engine: this.form.field('engine'),
+      fetchEngine: this.form.field('fetchEngine'),
       citeFormat: this.form.field('citeFormat'),
       fallbackEngine: this.form.field('fallbackEngine'),
       apiKey: this.form.field(API_KEY_FIELD),
@@ -440,22 +508,23 @@ export class TavilyCardController {
       this.credential = { ref, configured: false, writable: true }
       this.store.set(this.projection())
     }
-    let response: Awaited<ReturnType<IApiClient['credentials']['describe']>>
+    let response: unknown
     try {
-      response = await this.api.credentials.describe({ refs: [ref] })
+      const remote = remoteCredentials(this.ctx)
+      if (remote === undefined) return
+      response = await remote.describe([ref])
     } catch (_credentialReadFailure) {
       // The card stays usable without this: the key control simply reports the
       // last state it knew, and a write still reaches the Host.
       return
     }
-    if (!response.result.ok || ref !== refOf(this.scope.getSnapshot())) return
-    const view = response.result.value.credentials[ref]
+    if (ref !== refOf(this.scope.getSnapshot())) return
+    const view = credentialView(response, ref)
+    if (view === undefined) return
     const next: CredentialState = {
       ref,
-      configured: view?.configured ?? false,
-      // An unknown reference is treated as writable: the control stays usable
-      // and the Host is what refuses, rather than the card guessing a refusal.
-      writable: view?.writable ?? true,
+      configured: view.configured,
+      writable: view.writable,
     }
     if (next.configured === this.credential.configured && next.writable === this.credential.writable) return
     const configuredChanged = next.configured !== this.credential.configured
@@ -700,8 +769,10 @@ export class TavilyCardController {
    * @returns whether the Host reports a configured credential afterwards.
    */
   private async writeKey(value: string): Promise<boolean> {
+    const ref = refOf(this.scope.getSnapshot())
     try {
-      await this.api.credentials.set({ ref: refOf(this.scope.getSnapshot()), value })
+      const remote = remoteCredentials(this.ctx)
+      if (remote !== undefined) await remote.set(ref, value)
     } catch (_credentialWriteFailure) {
       // Refusals surface through the re-read below: the Host is the only
       // authority on whether the key now exists.
@@ -713,10 +784,10 @@ export class TavilyCardController {
 
 /**
  * The credential reference the section names, or the provider's default.
- * @param snapshot - the current scope snapshot.
+ * @param snapshot - the current form snapshot.
  * @returns the reference to address.
  */
-function refOf(snapshot: SettingsScopeSnapshot<TavilySettings>): string {
+function refOf(snapshot: ConfigFormSnapshot<TavilySettings>): string {
   const declared = snapshot.value?.apiKeyEnv
   return declared !== undefined && declared.length > 0 ? declared : DEFAULT_API_KEY_REF
 }

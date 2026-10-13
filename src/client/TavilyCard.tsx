@@ -7,31 +7,32 @@
 
 import { useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-// The keyed-slot contract for 'settings.plugin.item' is pinned in
-// ./slot-contract.ts — the card registers into a slot the shell declares.
-import './slot-contract.ts'
+// Type-only: the Plugins page declares the `plugins.item` slot the card
+// registers into, and its contract travels with the package's types.
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { CheckField, SecretField, SelectField, ValueField } from './fields.tsx'
 import { PluginCard } from './PluginCard.tsx'
-import { TAVILY_PRESETS, type TavilyCardFace, type TavilyErrorCode } from './tavily-card-controller.ts'
+import { TAVILY_PRESETS, type TavilyCardFace, type TavilyCardState, type TavilyErrorCode } from './tavily-card-controller.ts'
 import type {} from './locales.ts'
 
 /** Props the renderer binds for the Tavily card. */
 export type TavilyCardProps =
-  PropsRuntime<'settings.plugin.item'>
+  PropsRuntime<'plugins.item'>
   & PropsLocale<'settings.plugins.tavily'>
   & InjectFace<TavilyCardFace>
 
 /**
- * Copyable snippet wiring `web_search` to this provider. This plugin already
- * elects `web.searchProvider: tavily` in its own cordis.patch.yml, so the card
- * "engine" switch (Tavily / official DeepSeek) is the only choice you need to
- * make — the snippet below is only for overriding the provider manually.
+ * Copyable snippet wiring `web_search` / `web_fetch` to this provider. This
+ * plugin already elects both in its own cordis.patch.yml, so the card engine
+ * switches (search: Tavily / official DeepSeek; fetch: Extract / HTTP /
+ * Firecrawl) are the only choices you need to make — the snippet below is
+ * only for overriding the providers manually.
  */
 const WIRING_YAML = `# ~/.dsh/profiles/<profile>/cordis.patch.yml
 - id: web
   config:
     searchProvider: tavily
-    # fetchProvider: tavily-extract   # optional: URL retrieval via Tavily Extract
+    fetchProvider: tavily-extract
 `
 
 /**
@@ -103,10 +104,14 @@ function presetKeyOf(id: string): Parameters<TavilyCardProps['t']>[0] {
  */
 export function TavilyCard(props: TavilyCardProps) {
   const { t } = props
-  const state = props.useTavilyCard(snapshot => snapshot)
+  const state = props.useTavilyCard((snapshot: TavilyCardState) => snapshot)
   const disabled = !state.writable
   const testing = state.apiTest.status === 'testing'
   const [preset, setPreset] = useState('')
+  // The Plugins page renders this entry twice: as the one-liner of the official
+  // card in its list (`summary`) and as the body of the page it opens (`page`).
+  // Every hook above runs for both, so the branch sits after them.
+  if (props.view === 'summary') return t('tavilyDescription')
   const statusKind = STATUS_KEYS[state.status.status] !== undefined
     ? state.status.status as StatusKind
     : 'idle'
@@ -200,6 +205,25 @@ export function TavilyCard(props: TavilyCardProps) {
         ]}
         onEdit={(text) => { props.edit('engine', text) }}
         onReset={() => { props.resetField('engine') }}
+      />
+      <SelectField
+        id="plugin-config-tavily-fetch-engine"
+        label={t('tavilyFetchEngine')}
+        hint={t('tavilyFetchEngineHint')}
+        overriddenLabel={t('overridden')}
+        configCoveredLabel={t('configCovered')}
+        resetLabel={t('reset')}
+        invalidLabel={t('invalidNumber')}
+        placeholder="tavily-extract"
+        disabled={disabled}
+        {...state.fetchEngine}
+        options={[
+          { value: 'tavily-extract', label: t('fetchEngineTavily') },
+          { value: 'http', label: t('fetchEngineHttp') },
+          { value: 'firecrawl', label: t('fetchEngineFirecrawl') },
+        ]}
+        onEdit={(text) => { props.edit('fetchEngine', text) }}
+        onReset={() => { props.resetField('fetchEngine') }}
       />
 
       <div className="dsh-tavily-test-area">
