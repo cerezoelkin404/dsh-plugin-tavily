@@ -42,6 +42,8 @@ dsh plugin --profile web add "file:/absolute/path/to/dsh-plugin-tavily"
 
 The plugin registers the providers and their card, and elects Tavily search + Extract fetch via its `cordis.patch.yml`. A later profile-level patch can still override those ids.
 
+Compatible with dsh **0.2.x** — verified on `0.2.0-rc.2` and `0.2.1-rc.2`. The peer ranges are `^0.2.0-rc.2`, so upgrading dsh anywhere inside the 0.2 line needs no matching plugin release. Only the host seams the plugin actually imports (`@deepseek-ai/dsh-web`, `dsh-credentials`, `dsh-launch-environment`, `dsh-host-webserver`) and `@deepseek-ai/cordis` are peers: the client packages are answered by the browser shell's module table at runtime instead of being installed, which is why they are devDependencies.
+
 ## Enable
 
 1. **Install & restart dsh.** The plugin's `cordis.patch.yml` already sets `web.config.searchProvider: tavily` and `web.config.fetchProvider: tavily-extract`, so Tavily search and Extract fetch are elected automatically — **no manual provider selection needed**.
@@ -210,7 +212,7 @@ Values saved from the card land in the active profile's settings document (`~/.d
 
 ## How the card reaches the GUI
 
-dsh `0.2.0-rc.2` derives a plugin's settings form from its exported `Config` schema and its Loader entry id (`web-search-tavily`), then serves that namespace to the browser through the settings describe mirror — no host-side allowlist to patch, and no `ctx.settings` registration for the plugin to perform. The card is a browser half of the same package that registers itself into the Plugins page's `plugins.item` slot, gated on the Host actually serving the namespace (`configForms.whileServed`), so a deployment without this plugin's host half shows no trace of it.
+dsh `0.2.x` derives a plugin's settings form from its exported `Config` schema and its Loader entry id (`web-search-tavily`), then serves that namespace to the browser through the settings describe mirror — no host-side allowlist to patch, and no `ctx.settings` registration for the plugin to perform. The card is a browser half of the same package that registers itself into the Plugins page's `plugins.item` slot, gated on the Host actually serving the namespace (`configForms.whileServed`), so a deployment without this plugin's host half shows no trace of it.
 
 > **Server-side test of a stored key.** This plugin registers a host probe `POST /api/tavily-probe` that can test Tavily with a **stored** key server-side (keyless when none is set); `TavilySearchProvider.connectivityTest()` / `probe()` / `usage()` / `status()` are the programmatic host-side paths, and `GET /api/tavily-status` backs the card's status indicator. The browser cannot read stored secrets back, so the card's `Test API connection` button still requires re-entering an already-configured key.
 
@@ -270,8 +272,8 @@ The card registers into the Plugins page's `plugins.item` **list** slot
 feeds its registration shape into the real `SlotCore`, pinning both the accepted
 shape and the failure mode of an id-less registration. The CI matrix
 (`.github/workflows/ci.yml`) reruns it against the published
-`dsh-client-ui-slots` core and boots a real `0.2.0-rc.2` profile to verify the
-served bundle.
+`dsh-client-ui-slots` core and boots real `0.2.0-rc.2` and `0.2.1-rc.2` profiles to
+verify the served bundle.
 
 **Releases are fully automated and CI-gated**: bump `package.json`
 version and push to `main` — the `Release` workflow
@@ -283,7 +285,7 @@ feature batches, **major** for breaking changes. The `#main` install path
 delivers every merged commit regardless; tags are the immutable "recommended
 version" snapshots.
 
-`lib/` is committed so the plugin installs without a build step (no `prepare` script, no pnpm build-script allowlisting). The `@deepseek-ai/*` seam and framework packages are **externalized** — the harness provides them at runtime, declared as `peerDependencies`. The browser bundle (`lib/client.cjs`) is a CJS module-loader factory: it `require()`s only the client module table's platform packages and inlines the plugin's own card code, so it needs no extra install-time resolution. `@deepseek-ai/dsh-base` is a devDependency only, so the smoke test can resolve the harness runtime closure.
+`lib/` is committed so the plugin installs without a build step (no `prepare` script, no pnpm build-script allowlisting). The `@deepseek-ai/*` packages the host half imports are **externalized** and declared as `peerDependencies`, so the plugin shares the runtime's single copy. The browser bundle (`lib/client.cjs`) is a CJS module-loader factory: it `require()`s only the client module table's platform packages (`react`, `react/jsx-runtime`, `@deepseek-ai/dsh-client-ui-primitives`) and inlines the plugin's own card code, so it needs no extra install-time resolution — that is why the client packages are devDependencies. `tests/client-module-table-compat.mjs` pins the seed set, and `DSH_FRONTEND_DIR=<dsh>/dsh-web-frontend/dist` re-derives it from a real shell so the pin cannot drift silently. `@deepseek-ai/dsh-base` is a devDependency only, so the smoke test can resolve the harness runtime closure.
 
 ## License
 

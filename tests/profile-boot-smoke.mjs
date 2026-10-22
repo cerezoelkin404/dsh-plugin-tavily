@@ -12,7 +12,7 @@
  *      `order`) and the `whileServed` gate;
  *   4. no plugin-load failure markers appear in the boot log.
  *
- * dsh 0.2.0-rc.2 serves plugin client code through a COMBO route
+ * dsh 0.2.x serves plugin client code through a COMBO route
  * (`/plugins/??<id>/client.js,<id>/client.js&rev=<hash>`) behind a
  * cookie-session gate: `GET /?token=<launch token>` answers 303 with the
  * session cookie, and every later request must carry it. The plugin's own
@@ -26,7 +26,7 @@
  * Env:
  *   PLUGIN_TGZ       path to the packed plugin tarball (required)
  *   DSH_CMD          dsh CLI invocation (default `dsh`; e.g.
- *                    `npx --yes --package @deepseek-ai/dsh@0.2.0-rc.2 dsh`)
+ *                    `npx --yes --package @deepseek-ai/dsh@0.2.1-rc.2 dsh`)
  *   SMOKE_DSH_HOME   profile root (default: a fresh temp dir; the ambient
  *                    DSH_HOME is deliberately NEVER used, so a developer's
  *                    real profile can't be touched by accident)

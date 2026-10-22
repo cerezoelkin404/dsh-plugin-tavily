@@ -5,7 +5,7 @@
  * namespace it declares in its fiber `inject`, with positional arguments
  * (`describe([ref])`, `set(ref, value)`). The older `connection.api.credentials`
  * face (object payload `{ ref, value }`) and the `credentials/updated`
- * invalidation event are both gone in 0.2.0-rc.2: a write sent through them is
+ * invalidation event are both gone in dsh 0.2.x: a write sent through them is
  * silently dropped and the card reports "本部署没有接受这些值".
  *
  * Usage: pnpm build && node tests/credentials-wire-compat.mjs
@@ -40,7 +40,7 @@ assert.match(
 )
 
 for (const [pattern, why] of [
-  [/\.api\.credentials/, 'connection.api.credentials was removed in 0.2.0-rc.2'],
+  [/\.api\.credentials/, 'connection.api.credentials was removed in dsh 0.2.x'],
   [/credentials\/updated/, 'credentials/updated was renamed to credentials/reference-updated'],
   [/bindCredentialContext/, 'the inner inject([remote.credentials]) re-bind is obsolete'],
 ]) {

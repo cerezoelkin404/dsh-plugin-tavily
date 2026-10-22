@@ -42,6 +42,8 @@ dsh plugin --profile web add "file:/绝对路径/dsh-plugin-tavily"
 
 插件的 `cordis.patch.yml` 会把 `web.config.searchProvider` 设为 `tavily`、把 `web.config.fetchProvider` 设为 `tavily-extract`，即**自动选 Tavily 搜索 + Extract 抓取**（无需手动改配置）。
 
+兼容 dsh **0.2.x** —— 已在 `0.2.0-rc.2` 与 `0.2.1-rc.2` 上验证。peer 范围写作 `^0.2.0-rc.2`，因此在 0.2 线内升级 dsh 不需要插件跟着发版。只有宿主半边真正 import 的 seam（`@deepseek-ai/dsh-web`、`dsh-credentials`、`dsh-launch-environment`、`dsh-host-webserver`）与 `@deepseek-ai/cordis` 是 peerDependency：客户端包由浏览器 shell 的模块表在运行时作答，不安装，所以它们是 devDependency。
+
 ## 启用
 
 1. **安装并重启 dsh**。插件已替你设置 `web.config.searchProvider: tavily` 和 `web.config.fetchProvider: tavily-extract`，无需手动选择搜索/抓取提供方。
@@ -212,7 +214,7 @@ WebUI 面板保存值  >  cordis.patch.yml 配置  >  schema 默认值
 
 ## 卡片如何进入 GUI
 
-dsh `0.2.0-rc.2` 会根据插件导出的 `Config` schema 与其 Loader 条目 id（`web-search-tavily`）自动派生设置表单，再经设置 describe 镜像下发给浏览器 —— 没有需要打补丁的宿主侧白名单，插件也不必再自己注册 `ctx.settings` 段。卡片是本包同一次安装的浏览器半边，自行注册进「插件」页的 `plugins.item` 插槽，并以「宿主确实在服务该命名空间」为门禁（`configForms.whileServed`）；因此未加载本插件宿主半边的部署不会留下任何痕迹。
+dsh `0.2.x` 会根据插件导出的 `Config` schema 与其 Loader 条目 id（`web-search-tavily`）自动派生设置表单，再经设置 describe 镜像下发给浏览器 —— 没有需要打补丁的宿主侧白名单，插件也不必再自己注册 `ctx.settings` 段。卡片是本包同一次安装的浏览器半边，自行注册进「插件」页的 `plugins.item` 插槽，并以「宿主确实在服务该命名空间」为门禁（`configForms.whileServed`）；因此未加载本插件宿主半边的部署不会留下任何痕迹。
 
 > **已保存密钥的服务端测试**：本插件注册了宿主侧探针 `POST /api/tavily-probe`，可在服务端用已存 Key 测试 Tavily 连通性（无 Key 走 keyless）；`TavilySearchProvider.connectivityTest()` / `probe()` / `usage()` / `status()` 也提供了编程用的服务端路径，`GET /api/tavily-status` 为卡片状态指示器供数。浏览器侧因安全设计读不回已存密钥，故「测试API连接」按钮仍要求已配置密钥时重输一次。
 
@@ -257,11 +259,11 @@ node tests/browser-e2e.mjs          # 真实浏览器加载结果门禁：需要
 
 **浏览器 E2E**（`tests/browser-e2e.mjs`）在真实浏览器里走同一条安装路径，断言**加载结果**——页面文本、控制台与页面错误中都不出现 "Failed to load plugins" 横幅。CI 的 `browser-e2e` 矩阵使用它；重载开发机上可能偶发的无头 Chrome 冻结，由阶段级时间预算、300s 看门狗与 CI 内的一次重试兜底。
 
-卡片注册进「插件」页的 `plugins.item` **list** 插槽（由 `@deepseek-ai/dsh-client-ui-plugin-manager` 声明），该插槽要求 `options.id`。`pnpm run test:contract` 会解析产物 `lib/client.cjs`，把其中的注册形状喂给真实 `SlotCore`，既固定被接受的形状，也固定「缺 `id` 时报错」这一失败模式。CI 矩阵（`.github/workflows/ci.yml`）还会针对已发布的 `dsh-client-ui-slots` 核心重跑，并启动一次真实 `0.2.0-rc.2` profile 验证实际服务的 bundle。
+卡片注册进「插件」页的 `plugins.item` **list** 插槽（由 `@deepseek-ai/dsh-client-ui-plugin-manager` 声明），该插槽要求 `options.id`。`pnpm run test:contract` 会解析产物 `lib/client.cjs`，把其中的注册形状喂给真实 `SlotCore`，既固定被接受的形状，也固定「缺 `id` 时报错」这一失败模式。CI 矩阵（`.github/workflows/ci.yml`）还会针对已发布的 `dsh-client-ui-slots` 核心重跑，并启动真实 `0.2.0-rc.2` 与 `0.2.1-rc.2` profile 验证实际服务的 bundle。
 
 **发布完全自动化且经 CI 门禁**：改 `package.json` 版本号并推送到 `main`，`Release` 工作流（`.github/workflows/release.yml`）会先等待该提交的 CI 全绿，随后自动打 `v<版本>` tag 并发布 GitHub Release（自动生成变更记录 + 打包好的 tarball 附件）。节奏由 SemVer 决定：**patch** 修 bug（尤其是被 issue 锚定的修复——有人在等）、**minor** 一批功能落地、**major** 破坏性变更。`#main` 安装路径本来就会拿到每个合入的提交；tag 是"推荐版本"的不可变快照。
 
-`lib/` 提交入库，插件安装时无需构建步骤（无 `prepare` 脚本，不需要 pnpm 构建脚本白名单）。`@deepseek-ai/*` 的 seam 与框架包**外部化** —— 由 harness 在运行时提供，声明为 `peerDependencies`。浏览器 bundle（`lib/client.cjs`）是 CJS 模块加载器工厂：只 `require()` 客户端模块表中的平台包，插件自身卡片代码内联其中，安装时无需额外解析。`@deepseek-ai/dsh-base` 只是 devDependency，供冒烟测试解析 harness 运行时闭包。
+`lib/` 提交入库，插件安装时无需构建步骤（无 `prepare` 脚本，不需要 pnpm 构建脚本白名单）。宿主半边 import 的 `@deepseek-ai/*` 包**外部化**并声明为 `peerDependencies`，与运行时共用同一份副本。浏览器 bundle（`lib/client.cjs`）是 CJS 模块加载器工厂：只 `require()` 客户端模块表中的平台包（`react`、`react/jsx-runtime`、`@deepseek-ai/dsh-client-ui-primitives`），插件自身卡片代码内联其中，安装时无需额外解析 —— 这也是客户端包放在 devDependency 的原因。`tests/client-module-table-compat.mjs` 固定了种子集合，用 `DSH_FRONTEND_DIR=<dsh>/dsh-web-frontend/dist` 可从真实 shell 重新推导，避免固定值悄悄漂移。`@deepseek-ai/dsh-base` 只是 devDependency，供冒烟测试解析 harness 运行时闭包。
 
 ## 许可证
 

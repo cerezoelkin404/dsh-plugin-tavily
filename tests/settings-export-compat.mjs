@@ -1,7 +1,7 @@
 /**
  * Artifact pin for the host half's configuration contract.
  *
- * dsh 0.2.0-rc.2 dropped the settings seam a plugin used to install its own
+ * dsh 0.2.x dropped the settings seam a plugin used to install its own
  * section through: `@deepseek-ai/dsh-settings` now derives every plugin's form
  * from its exported `Config` schema and its Loader entry id, and hands `apply`
  * the validated config with each field wrapped in a `Volatile` reference. Two

@@ -13,7 +13,7 @@
  *      the exact markers the reporter pasted;
  *   2. the Tavily card is rendered in the plugins configuration list.
  *
- * dsh 0.2.0-rc.2 gates the web app behind the launch token `dsh web` prints:
+ * dsh 0.2.x gates the web app behind the launch token `dsh web` prints:
  * the browser is sent to that exact URL, exchanges the token for a session
  * cookie (303), and only then renders the shell — a bare origin would show the
  * "authentication required" text page, which is itself a failure marker here.
@@ -209,7 +209,7 @@ try {
   let bootLog = ''
   server.stdout.on('data', (d) => { bootLog += d })
   server.stderr.on('data', (d) => { bootLog += d })
-  // dsh 0.2.0-rc.2 gates the whole web app behind a launch token: the printed
+  // dsh 0.2.x gates the whole web app behind a launch token: the printed
   // URL carries it, `GET /?token=…` answers 303 with a session cookie, and only
   // then does the shell document render. Navigate to the PRINTED URL so the
   // browser performs that exchange itself; a bare origin would land on the

@@ -6,30 +6,61 @@
  *   client-modules: require("…") missed the module table
  * which is the install failure this test exists to keep from returning.
  *
+ * The seed set lives inside the shipped shell bundle, so it can grow between
+ * dsh releases (0.2.1-rc.2 added `zod` and `@tanstack/react-virtual`; nothing
+ * this plugin uses was removed). Point `DSH_FRONTEND_DIR` at a dsh install's
+ * `dsh-web-frontend/dist` to verify the pin below against the real shell:
+ *
+ *   DSH_FRONTEND_DIR=…/dsh-web-frontend/dist node tests/client-module-table-compat.mjs
+ *
  * Usage: pnpm build && node tests/client-module-table-compat.mjs
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const bundle = readFileSync(join(here, '../lib/client.cjs'), 'utf8')
 
-// The exact seed table dsh 0.2.0-rc.2 installs in the web shell
-// (`dsh-web-frontend` builds it in `rM()`); a require() outside this set throws
-// at load.
-const SEED_WORDS = new Set([
+// Seed table as built by the dsh 0.2.1-rc.2 web shell (the `{react: …}` literal
+// its module-table factory returns). A require() outside this set throws at load.
+const PINNED_SEED_WORDS = [
   'react',
   'react/jsx-runtime',
   'react-dom',
   'react-dom/client',
   '@deepseek-ai/cordis',
+  'zod',
+  '@tanstack/react-virtual',
   '@deepseek-ai/dsh-client-store',
   '@deepseek-ai/dsh-client-ui-slots',
   '@deepseek-ai/dsh-client-ui-primitives',
   '@deepseek-ai/dsh-client-ui-dockkit',
-])
+]
+
+/**
+ * Read the seed table out of a real shell bundle so the pin cannot drift.
+ * @param dir - the `dsh-web-frontend/dist` directory of an installed dsh.
+ * @returns the module specifiers the shell seeds.
+ */
+function seedsFromShell(dir) {
+  const assets = join(dir, 'assets')
+  const candidates = readdirSync(assets).filter((f) => f.endsWith('.js'))
+  for (const file of candidates) {
+    const source = readFileSync(join(assets, file), 'utf8')
+    const literal = /\{react:[^{}]*\}/.exec(source)
+    if (literal === null) continue
+    return literal[0]
+      .slice(1, -1)
+      .split(',')
+      .map((entry) => entry.slice(0, entry.lastIndexOf(':')).trim().replace(/^"|"$/g, ''))
+  }
+  throw new Error(`no module-table literal found under ${assets}`)
+}
+
+const shellDir = process.env.DSH_FRONTEND_DIR
+const SEED_WORDS = new Set(shellDir ? seedsFromShell(shellDir) : PINNED_SEED_WORDS)
 
 // Packages this plugin's client half used to require. The runtime bundle that
 // carried them is gone; requiring it now throws.
@@ -53,8 +84,9 @@ for (const spec of required) {
 for (const spec of FORBIDDEN) {
   assert.ok(
     !required.includes(spec),
-    `client bundle must not require("${spec}") — it is not a seed word on dsh 0.2.0-rc.2`,
+    `client bundle must not require("${spec}") — it is not in the shell's module table`,
   )
 }
 
-console.log(`OK — client bundle require() specs are seed words only: ${[...new Set(required)].join(', ')}`)
+const source = shellDir ? `shell at ${shellDir}` : 'pinned list'
+console.log(`OK — client bundle require() specs are seed words only (${source}): ${[...new Set(required)].join(', ')}`)

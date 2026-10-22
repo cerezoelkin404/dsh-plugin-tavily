@@ -16,14 +16,17 @@ import { defineConfig } from 'tsdown'
  *    factory is self-contained.
  */
 
-// Specifiers the browser shell seeds into the module table. dsh 0.2.0-rc.2
+// Specifiers the browser shell seeds into the module table. dsh 0.2.1-rc.2
 // seeds exactly react, react/jsx-runtime, react-dom, react-dom/client,
-// @deepseek-ai/cordis, @deepseek-ai/dsh-client-store,
-// @deepseek-ai/dsh-client-ui-slots, @deepseek-ai/dsh-client-ui-primitives and
-// @deepseek-ai/dsh-client-ui-dockkit — anything else required from the client
-// factory is a load-time "missed the module table" throw. `id` in the load
-// banner must equal the package name; the loader resolves `./client` from
-// exports.
+// @deepseek-ai/cordis, zod, @tanstack/react-virtual,
+// @deepseek-ai/dsh-client-store, @deepseek-ai/dsh-client-ui-slots,
+// @deepseek-ai/dsh-client-ui-primitives and @deepseek-ai/dsh-client-ui-dockkit
+// — anything else required from the client factory is a load-time "missed the
+// module table" throw. `id` in the load banner must equal the package name; the
+// loader resolves `./client` from exports. The table grows between releases
+// (0.2.1-rc.2 added zod and @tanstack/react-virtual), so entries are listed
+// here even when this plugin does not require them yet: sharing the shell's
+// instance is what keeps a single copy of a stateful module in the page.
 const PACKAGE_ID = '@dsh-external/dsh-plugin-tavily'
 
 const CLIENT_EXTERNALS = [
@@ -32,6 +35,8 @@ const CLIENT_EXTERNALS = [
   'react-dom',
   'react-dom/client',
   '@deepseek-ai/cordis',
+  'zod',
+  '@tanstack/react-virtual',
   '@deepseek-ai/dsh-client-ui-slots',
   '@deepseek-ai/dsh-client-ui-primitives',
 ]
