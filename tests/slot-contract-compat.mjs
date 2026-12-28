@@ -29,6 +29,7 @@ import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -38,7 +39,25 @@ const slotRoot = process.env.SLOTS_PACKAGE_DIR
   ? join(process.env.SLOTS_PACKAGE_DIR, '__probe__.mjs')
   : join(here, '__probe__.mjs')
 const requireFrom = createRequire(pathToFileURL(slotRoot))
-const { SlotCore } = requireFrom('@deepseek-ai/dsh-client-ui-slots')
+const slotsPackage = '@deepseek-ai/dsh-client-ui-slots'
+let { SlotCore } = requireFrom(slotsPackage)
+if (typeof SlotCore !== 'function') {
+  // 0.4 separates the empty host entry from the browser ModuleLoader
+  // bundle. Evaluate the real published client factory, not a mock core.
+  const clientPath = requireFrom.resolve(slotsPackage + '/client')
+  let clientExports
+  runInNewContext(readFileSync(clientPath, 'utf8'), {
+    window: { __ModuleLoader__: { load(entry) {
+      assert.equal(entry.id, slotsPackage)
+      clientExports = entry.factory((name) => {
+        throw new Error(`unexpected dependency of SlotCore: ${name}`)
+      })
+    } } },
+    queueMicrotask,
+  }, { filename: clientPath, timeout: 5000 })
+  SlotCore = clientExports?.SlotCore
+}
+assert.equal(typeof SlotCore, 'function', 'the runtime must expose the actual SlotCore')
 
 // ---------------------------------------------------------------------------
 // 1. The shipped bundle must carry the list-cell registration. This is the
@@ -117,7 +136,7 @@ function coreWith(kind) {
   // The shipped id + order registers without error and keeps both cells.
   assert.doesNotThrow(
     () => core.register({ name: 'plugins.item', ...CARD }, () => {}),
-    'shipped list-cell registration must be accepted by the rc.2 runtime',
+    'shipped list-cell registration must be accepted by the runtime',
   )
   const [entry] = core.entriesOfSlot('plugins.item')
   assert.equal(entry.options.id, CARD.id, 'list cell identity must come from options.id')

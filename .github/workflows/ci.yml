@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slots: ['0.2.0-rc.2', '0.2.1-rc.2']
+        slots: ['0.2.0-rc.2', '0.2.1-rc.2', '0.4.0-rc.1']
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -50,7 +50,7 @@ jobs:
           version: 10
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.slots == '0.4.0-rc.1' && '26' || '22' }}
           cache: pnpm
       - run: pnpm install
       - run: pnpm build
@@ -72,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ['0.2.0-rc.2', '0.2.1-rc.2']
+        dsh: ['0.2.0-rc.2', '0.2.1-rc.2', '0.4.0-rc.1']
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -80,7 +80,7 @@ jobs:
           version: 10
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.dsh == '0.4.0-rc.1' && '26' || '22' }}
           cache: pnpm
       - run: pnpm install
       - run: pnpm build
@@ -99,7 +99,7 @@ jobs:
       # Resolve it at runtime so version bumps never desync the filename.
       - name: Boot smoke on dsh ${{ matrix.dsh }}
         env:
-          DSH_CMD: node ${{ runner.temp }}/dshcli/node_modules/@deepseek-ai/dsh/lib/bin.js
+          DSH_BIN: ${{ runner.temp }}/dshcli/node_modules/@deepseek-ai/dsh/lib/bin.js
         run: |
           export PLUGIN_TGZ=$(ls "$RUNNER_TEMP"/dsh-external-dsh-plugin-tavily-*.tgz | head -1)
           node tests/profile-boot-smoke.mjs

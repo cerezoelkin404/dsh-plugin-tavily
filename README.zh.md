@@ -42,7 +42,17 @@ dsh plugin --profile web add "file:/绝对路径/dsh-plugin-tavily"
 
 插件的 `cordis.patch.yml` 会把 `web.config.searchProvider` 设为 `tavily`、把 `web.config.fetchProvider` 设为 `tavily-extract`，即**自动选 Tavily 搜索 + Extract 抓取**（无需手动改配置）。
 
-兼容 dsh **0.2.x** —— 已在 `0.2.0-rc.2` 与 `0.2.1-rc.2` 上验证。peer 范围写作 `^0.2.0-rc.2`，因此在 0.2 线内升级 dsh 不需要插件跟着发版。只有宿主半边真正 import 的 seam（`@deepseek-ai/dsh-web`、`dsh-credentials`、`dsh-launch-environment`、`dsh-host-webserver`）与 `@deepseek-ai/cordis` 是 peerDependency：客户端包由浏览器 shell 的模块表在运行时作答，不安装，所以它们是 devDependency。
+兼容 dsh **0.2.x**（保留原 `^0.2.0-rc.2` 范围），插件自 **0.7.2** 起新增 **0.4.0-rc.1**（Cordis `4.3.0`）兼容，已通过实际 web profile 验证。新增范围只匹配经过验证的精确版本，不自动承诺中间或后续版本。请升级插件，不需要放行版本不兼容豁免。只有宿主半边真正 import 的 seam（`@deepseek-ai/dsh-web`、`dsh-credentials`、`dsh-launch-environment`、`dsh-host-webserver`）与 `@deepseek-ai/cordis` 是 peerDependency：客户端包由浏览器 shell 的模块表在运行时作答，不安装，所以它们是 devDependency。
+
+从本地工作区构建并升级已有 web profile：
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+pnpm pack
+dsh plugin --profile web add "/绝对路径/dsh-external-dsh-plugin-tavily-0.7.2.tgz"
+dsh --profile web
+```
 
 ## 启用
 
@@ -255,11 +265,11 @@ node tests/profile-boot-smoke.mjs   # 安装→服务连通冒烟：需要 PLUGI
 node tests/browser-e2e.mjs          # 真实浏览器加载结果门禁：需要 PLUGIN_TGZ + Chromium
 ```
 
-**profile 启动冒烟**（`tests/profile-boot-smoke.mjs`）是拦截「peer 不兼容被跳过」的那一层：它把打包好的 tarball 装进全新 profile、启动 `dsh web`、用 CLI 打印的启动令牌完成鉴权，然后断言壳的启动图里确实引用了本插件的客户端 bundle，且其中带着 `plugins.item` 注册。被兼容性门禁跳过的插件根本不会出现在这张图里。
+**profile 启动冒烟**（`tests/profile-boot-smoke.mjs`）是拦截「peer 不兼容被跳过」的那一层：它把打包好的 tarball 装进全新 profile、启动 `dsh --profile web`、用 CLI 打印的启动令牌完成鉴权，然后断言壳的启动图里确实引用了本插件的客户端 bundle，且其中带着 `plugins.item` 注册。被兼容性门禁跳过的插件根本不会出现在这张图里。
 
 **浏览器 E2E**（`tests/browser-e2e.mjs`）在真实浏览器里走同一条安装路径，断言**加载结果**——页面文本、控制台与页面错误中都不出现 "Failed to load plugins" 横幅。CI 的 `browser-e2e` 矩阵使用它；重载开发机上可能偶发的无头 Chrome 冻结，由阶段级时间预算、300s 看门狗与 CI 内的一次重试兜底。
 
-卡片注册进「插件」页的 `plugins.item` **list** 插槽（由 `@deepseek-ai/dsh-client-ui-plugin-manager` 声明），该插槽要求 `options.id`。`pnpm run test:contract` 会解析产物 `lib/client.cjs`，把其中的注册形状喂给真实 `SlotCore`，既固定被接受的形状，也固定「缺 `id` 时报错」这一失败模式。CI 矩阵（`.github/workflows/ci.yml`）还会针对已发布的 `dsh-client-ui-slots` 核心重跑，并启动真实 `0.2.0-rc.2` 与 `0.2.1-rc.2` profile 验证实际服务的 bundle。
+卡片注册进「插件」页的 `plugins.item` **list** 插槽（由 `@deepseek-ai/dsh-client-ui-plugin-manager` 声明），该插槽要求 `options.id`。`pnpm run test:contract` 会解析产物 `lib/client.cjs`，把其中的注册形状喂给真实 `SlotCore`，既固定被接受的形状，也固定「缺 `id` 时报错」这一失败模式。CI 矩阵（`.github/workflows/ci.yml`）还会针对已发布的 `dsh-client-ui-slots` 核心重跑，并启动真实 `0.2.0-rc.2`、`0.2.1-rc.2` 和 `0.4.0-rc.1` profile 验证实际服务的 bundle。
 
 **发布完全自动化且经 CI 门禁**：改 `package.json` 版本号并推送到 `main`，`Release` 工作流（`.github/workflows/release.yml`）会先等待该提交的 CI 全绿，随后自动打 `v<版本>` tag 并发布 GitHub Release（自动生成变更记录 + 打包好的 tarball 附件）。节奏由 SemVer 决定：**patch** 修 bug（尤其是被 issue 锚定的修复——有人在等）、**minor** 一批功能落地、**major** 破坏性变更。`#main` 安装路径本来就会拿到每个合入的提交；tag 是"推荐版本"的不可变快照。
 

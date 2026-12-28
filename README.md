@@ -42,7 +42,17 @@ dsh plugin --profile web add "file:/absolute/path/to/dsh-plugin-tavily"
 
 The plugin registers the providers and their card, and elects Tavily search + Extract fetch via its `cordis.patch.yml`. A later profile-level patch can still override those ids.
 
-Compatible with dsh **0.2.x** — verified on `0.2.0-rc.2` and `0.2.1-rc.2`. The peer ranges are `^0.2.0-rc.2`, so upgrading dsh anywhere inside the 0.2 line needs no matching plugin release. Only the host seams the plugin actually imports (`@deepseek-ai/dsh-web`, `dsh-credentials`, `dsh-launch-environment`, `dsh-host-webserver`) and `@deepseek-ai/cordis` are peers: the client packages are answered by the browser shell's module table at runtime instead of being installed, which is why they are devDependencies.
+Compatible with dsh **0.2.x** (existing `^0.2.0-rc.2` range) and, starting with plugin **0.7.2**, **0.4.0-rc.1** with Cordis `4.3.0`. The latter was checked against the real web-profile runtime; intermediate and subsequent dsh release lines are not implied by the new exact peer alternative. Use the compatible plugin instead of a version exemption. Only the host seams the plugin actually imports (`@deepseek-ai/dsh-web`, `dsh-credentials`, `dsh-launch-environment`, `dsh-host-webserver`) and `@deepseek-ai/cordis` are peers: the client packages are answered by the browser shell's module table at runtime instead of being installed, which is why they are devDependencies.
+
+To upgrade an existing web profile from a locally built checkout:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+pnpm pack
+dsh plugin --profile web add "/absolute/path/to/dsh-external-dsh-plugin-tavily-0.7.2.tgz"
+dsh --profile web
+```
 
 ## Enable
 
@@ -255,7 +265,7 @@ node tests/browser-e2e.mjs          # real-browser load-outcome gate: needs PLUG
 
 The **profile boot smoke** (`tests/profile-boot-smoke.mjs`) is the layer that
 catches a peer-incompatible plugin: it installs the packed tarball into a fresh
-profile, boots `dsh web`, authenticates with the launch token the CLI prints,
+profile, boots `dsh --profile web`, authenticates with the launch token the CLI prints,
 and asserts the shell's boot graph references the plugin's client bundle with
 the `plugins.item` registration inside it. A plugin the compatibility gate skips
 never appears in that graph.
@@ -272,7 +282,7 @@ The card registers into the Plugins page's `plugins.item` **list** slot
 feeds its registration shape into the real `SlotCore`, pinning both the accepted
 shape and the failure mode of an id-less registration. The CI matrix
 (`.github/workflows/ci.yml`) reruns it against the published
-`dsh-client-ui-slots` core and boots real `0.2.0-rc.2` and `0.2.1-rc.2` profiles to
+`dsh-client-ui-slots` core and boots real `0.2.0-rc.2`, `0.2.1-rc.2`, and `0.4.0-rc.1` profiles to
 verify the served bundle.
 
 **Releases are fully automated and CI-gated**: bump `package.json`

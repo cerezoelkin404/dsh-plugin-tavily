@@ -1,7 +1,7 @@
 /**
  * Real-profile boot smoke for the built dsh-plugin-tavily.
  *
- * Installs the packed plugin into a fresh dsh web profile, boots `dsh web`
+ * Installs the packed plugin into a fresh dsh web profile, boots `dsh --profile web`
  * headless, authenticates with the launch token the CLI prints, and asserts:
  *
  *   1. the plugin was accepted (the compatibility gate did not skip it as an
@@ -12,7 +12,7 @@
  *      `order`) and the `whileServed` gate;
  *   4. no plugin-load failure markers appear in the boot log.
  *
- * dsh 0.2.x serves plugin client code through a COMBO route
+ * dsh 0.2.x and 0.4.0-rc.1 serve plugin client code through a COMBO route
  * (`/plugins/??<id>/client.js,<id>/client.js&rev=<hash>`) behind a
  * cookie-session gate: `GET /?token=<launch token>` answers 303 with the
  * session cookie, and every later request must carry it. The plugin's own
@@ -27,6 +27,8 @@
  *   PLUGIN_TGZ       path to the packed plugin tarball (required)
  *   DSH_CMD          dsh CLI invocation (default `dsh`; e.g.
  *                    `npx --yes --package @deepseek-ai/dsh@0.2.1-rc.2 dsh`)
+ *   DSH_BIN          path to the installed dsh/lib/bin.js (preferred; avoids
+ *                    a shell wrapper and lets us stop only the spawned process)
  *   SMOKE_DSH_HOME   profile root (default: a fresh temp dir; the ambient
  *                    DSH_HOME is deliberately NEVER used, so a developer's
  *                    real profile can't be touched by accident)
@@ -41,16 +43,18 @@ import { spawn, spawnSync } from 'node:child_process'
 import { connect } from 'node:net'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 const PLUGIN_TGZ = process.env.PLUGIN_TGZ
 assert.ok(PLUGIN_TGZ, 'PLUGIN_TGZ must point at the packed plugin tarball')
 const DSH_CMD = process.env.DSH_CMD ?? 'dsh'
+const DSH_BIN = process.env.DSH_BIN && resolve(process.env.DSH_BIN)
 const explicitHome = process.env.SMOKE_DSH_HOME
 const DSH_HOME = explicitHome ?? mkdtempSync(join(tmpdir(), 'dsh-profile-smoke-'))
 const HOME_CREATED = !explicitHome
 const PORT = Number(process.env.PORT ?? 46999)
 const PACKAGE_NAME = '@dsh-external/dsh-plugin-tavily'
+const env = { ...process.env, DSH_HOME, DSH_AGENTS_HOME: join(DSH_HOME, 'agents'), TAVILY_API_KEY: '' }
 
 const FAILURE_MARKERS = [
   /Failed to load plugins/i,
@@ -59,15 +63,22 @@ const FAILURE_MARKERS = [
   /does not provide an export named/,
   /missed the module table/,
   /incompatible with dsh/i,
+  /skipping profile bundle/i,
 ]
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const redact = (log) => log.replace(/([?&]token=)[A-Za-z0-9_-]+/g, '$1[redacted]')
 
-function run(cmd, args, opts = {}) {
+function invocation(args) {
+  if (DSH_BIN) return [process.execPath, [DSH_BIN, ...args], { env }]
   // DSH_CMD may itself be a compound command (e.g. `npx --package … dsh`), so
-  // the child runs through a shell; args are joined into the command line and
-  // are either fixed literals or the required tarball path.
-  const res = spawnSync([cmd, ...args].join(' '), { encoding: 'utf8', shell: true, env: { ...process.env, DSH_HOME }, ...opts })
+  // preserve the legacy shell-based invocation for that workflow.
+  return [[DSH_CMD, ...args].join(' '), [], { env, shell: true }]
+}
+
+function run(args, opts = {}) {
+  const [command, argv, options] = invocation(args)
+  const res = spawnSync(command, argv, { encoding: 'utf8', ...options, ...opts })
   if (res.error) throw res.error
   return res
 }
@@ -109,9 +120,11 @@ async function authenticate(base, token) {
   return cookie.split(';')[0]
 }
 
+let server
+let exit
 try {
   // 1. Install the plugin into a fresh web profile (initializes + pnpm add).
-  const add = run(DSH_CMD, ['plugin', '--profile', 'web', 'add', PLUGIN_TGZ], { timeout: 180_000 })
+  const add = run(['plugin', '--profile', 'web', 'add', resolve(PLUGIN_TGZ)], { timeout: 180_000 })
   assert.equal(add.status, 0, `dsh plugin add failed:\n${add.stdout}\n${add.stderr}`)
   // The compatibility gate reports an incompatible plugin but still installs
   // it; the marker check below is what fails the run in that case.
@@ -121,15 +134,13 @@ try {
     `dsh plugin add reported a peer-incompatibility:\n${add.stdout}\n${add.stderr}`,
   )
 
-  // 2. Boot `dsh web` headless and wait for the listen port.
-  const server = spawn([DSH_CMD, 'web', '--no-open', '--port', String(PORT)].join(' '), {
-    env: { ...process.env, DSH_HOME },
-    shell: true,
-  })
+  // 2. Boot the same profile entry point people run, without opening a browser.
+  const [command, argv, options] = invocation(['--profile', 'web', '--no-open', '--port', String(PORT)])
+  server = spawn(command, argv, options)
   let bootLog = ''
   server.stdout.on('data', (d) => { bootLog += d })
   server.stderr.on('data', (d) => { bootLog += d })
-  const exit = new Promise((resolve) => server.once('exit', (code, sig) => resolve({ code, sig })))
+  exit = new Promise((resolve) => server.once('exit', (code, sig) => resolve({ code, sig })))
   await waitForPort(PORT)
   const token = await waitForToken(() => bootLog)
   const base = `http://127.0.0.1:${PORT}`
@@ -174,15 +185,18 @@ try {
     server.exitCode === null && server.signalCode === null,
     `dsh web exited before the smoke finished (code=${server.exitCode}, sig=${server.signalCode})`,
   )
-  server.kill('SIGTERM')
-  await exit
-
   // 4. Boot log must carry no plugin-load failure markers.
   const hits = FAILURE_MARKERS.filter((m) => m.test(bootLog))
-  assert.deepEqual(hits, [], `boot log contains failure markers:\n${bootLog}`)
+  assert.deepEqual(hits, [], `boot log contains failure markers:\n${redact(bootLog)}`)
 
   console.log(`profile-boot-smoke: ok — ${DSH_HOME} installed, dsh web served the plugins.item client bundle (port ${PORT})`)
 } finally {
+  // Also stop the exact spawned process when any assertion fails.
+  if (server?.pid && server.exitCode === null && server.signalCode === null) {
+    server.kill('SIGTERM')
+    await Promise.race([exit, sleep(5000)])
+    if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL')
+  }
   if (HOME_CREATED) rmSync(DSH_HOME, { recursive: true, force: true })
 }
 
